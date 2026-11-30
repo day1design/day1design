@@ -131,6 +131,11 @@ export function classifyAccess(request, opts = {}) {
     return { role: "admin", method, path };
   }
 
+  // 관리자 「네이버 광고」 요약(검색광고·GFA·자체 측정). 라우트는 index.js 에서 연결한다
+  if (path === "/api/naver-ads" || path.startsWith("/api/naver-ads/")) {
+    return { role: "admin", method, path };
+  }
+
   // 검색 트렌드: GET 은 어드민(브라우저), POST 는 맥미니 collector(server-to-server).
   // POST 는 Origin 없는 서버 호출이라 integration 으로 origin 검사 우회 →
   // 라우트에서 SEARCH_VOLUME_TOKEN 으로 자체 인증.

@@ -51,6 +51,7 @@ import { jsonError } from "./lib/response.js";
 import { notifyTelegram, notifyInfra } from "./lib/telegram.js";
 import { runNaverSaCron } from "./lib/naver-sa.js";
 import { checkNaverGfaStale, handleNaverGfaIngest } from "./routes/naver-gfa.js";
+import { handleNaverAdsSummary } from "./routes/naver-ads.js";
 import { createServices } from "./lib/services.js";
 import { accessDenied, authorizeRequest } from "./lib/access.js";
 import { queueAudit } from "./lib/audit-log.js";
@@ -253,6 +254,9 @@ async function handleApi(request, env, ctx, path) {
     res = await handleAudit(request, env);
   } else if (path.startsWith("/api/meta-ads")) {
     res = await handleMetaAds(request, env, ctx);
+  } else if (path === "/api/naver-ads/summary") {
+    // 관리자 「네이버 광고」 화면 요약 (관리자 인증, 기간별 10분 캐시)
+    res = await handleNaverAdsSummary(request, env, ctx);
   } else if (path.startsWith("/api/brief")) {
     res = await handleBrief(request, env, ctx, services);
   } else if (path.startsWith("/api/admin/search-volume")) {

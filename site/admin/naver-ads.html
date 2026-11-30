@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light" />
+    <title>Naver 광고 · DAYONE ADMIN</title>
+    <meta name="robots" content="noindex,nofollow" />
+    <!-- Favicon — 홈페이지와 같은 데이원디자인 심볼 -->
+    <link
+      rel="icon"
+      type="image/x-icon"
+      href="https://pub-7a0a5e1669f345bb8ae95ab3c7865149.r2.dev/images/favicon/favicon.ico"
+    />
+    <link
+      rel="icon"
+      type="image/png"
+      sizes="32x32"
+      href="https://pub-7a0a5e1669f345bb8ae95ab3c7865149.r2.dev/images/favicon/favicon-32.png"
+    />
+    <link
+      rel="icon"
+      type="image/png"
+      sizes="16x16"
+      href="https://pub-7a0a5e1669f345bb8ae95ab3c7865149.r2.dev/images/favicon/favicon-16.png"
+    />
+    <link
+      rel="apple-touch-icon"
+      sizes="180x180"
+      href="https://pub-7a0a5e1669f345bb8ae95ab3c7865149.r2.dev/images/favicon/favicon-180.png"
+    />
+    <link rel="preconnect" href="https://day1design.co.kr" crossorigin />
+    <link rel="stylesheet" href="https://day1design.co.kr/css/fonts.css" />
+    <link rel="stylesheet" href="https://day1design.co.kr/css/reset.css" />
+    <link rel="stylesheet" href="admin.css?v=20260903-branch" />
+    <link rel="stylesheet" href="naver-ads.css?v=20261130-naver" />
+    <script>
+      window.ADMIN_PAGE = { title: "Naver 광고", nav: "naver-ads" };
+    </script>
+  </head>
+  <body class="admin-body">
+    <aside class="admin-sidebar" id="adminSidebar"></aside>
+    <div class="admin-backdrop" id="adminBackdrop" aria-hidden="true"></div>
+    <div class="admin-layout">
+      <header class="admin-topbar" id="adminTopbar"></header>
+      <main class="admin-content nads" id="adminContent">
+        <div class="page-header nads-header">
+          <div>
+            <h2>Naver 광고</h2>
+            <p>
+              검색광고와 GFA(성과형 디스플레이) 성과, 그리고 홈페이지
+              방문·접수를 한 화면에서 확인합니다.
+            </p>
+          </div>
+          <div class="nads-updated" id="nadsUpdated">
+            마지막 업데이트 확인 중
+          </div>
+        </div>
+
+        <!-- 기간 · 채널 -->
+        <div class="nads-toolbar">
+          <div class="nads-period">
+            <div class="seg" role="group" aria-label="기간">
+              <button type="button" class="seg-btn" data-range="yesterday">
+                어제
+              </button>
+              <button type="button" class="seg-btn active" data-range="7">
+                최근 7일
+              </button>
+              <button type="button" class="seg-btn" data-range="30">
+                최근 30일
+              </button>
+              <button type="button" class="seg-btn" data-range="month">
+                이번 달
+              </button>
+              <button type="button" class="seg-btn" data-range="custom">
+                직접 선택
+              </button>
+            </div>
+            <span class="nads-range-label" id="nadsRangeLabel"></span>
+            <div class="analytics-range-picker" id="nadsRangePicker" hidden>
+              <label
+                ><span>시작</span><input type="date" id="nadsFrom"
+              /></label>
+              <label><span>종료</span><input type="date" id="nadsTo" /></label>
+              <button type="button" class="btn-apply-range" id="nadsApply">
+                적용
+              </button>
+            </div>
+          </div>
+          <div class="seg" role="group" aria-label="채널">
+            <button type="button" class="seg-btn active" data-channel="all">
+              전체
+            </button>
+            <button type="button" class="seg-btn" data-channel="sa">
+              검색광고
+            </button>
+            <button type="button" class="seg-btn" data-channel="gfa">
+              GFA
+            </button>
+          </div>
+        </div>
+
+        <!-- 핵심 수치 -->
+        <section class="nads-kpi" id="nadsKpi" aria-label="핵심 수치"></section>
+        <section
+          class="nads-mini"
+          id="nadsMini"
+          aria-label="보조 수치"
+        ></section>
+
+        <!-- 일별 추이 -->
+        <section class="panel nads-section">
+          <div class="nads-section-head">
+            <h3>일별 광고비와 클릭</h3>
+            <div class="nads-legend" id="nadsLegend"></div>
+          </div>
+          <div class="nads-chart" id="nadsChart"></div>
+        </section>
+
+        <!-- GFA 깔때기 -->
+        <section class="panel nads-section" data-channels="all gfa">
+          <div class="nads-section-head">
+            <h3>
+              GFA 광고 → 접수까지
+              <span class="nads-head-sub">어디서 빠지는지</span>
+            </h3>
+          </div>
+          <div class="nads-funnel" id="nadsFunnel"></div>
+          <p class="nads-note">
+            방문·신청서 단계는 홈페이지 자체 측정이라 네이버 클릭 수와 조금 다를
+            수 있습니다.
+          </p>
+        </section>
+
+        <!-- GFA 소재별 -->
+        <section class="panel nads-section" data-channels="all gfa">
+          <div class="nads-section-head">
+            <h3>GFA 소재별 성과</h3>
+            <span class="nads-head-sub" id="nadsCreativeSub"></span>
+          </div>
+          <div class="nads-table-wrap">
+            <table class="top-table nads-table nads-table-creative">
+              <thead>
+                <tr>
+                  <th>소재</th>
+                  <th>형태</th>
+                  <th class="num">노출</th>
+                  <th class="num">클릭</th>
+                  <th class="num">클릭률</th>
+                  <th class="num">클릭당</th>
+                  <th class="num">비용</th>
+                  <th class="num">방문</th>
+                  <th class="num">접수</th>
+                  <th class="num">상태</th>
+                </tr>
+              </thead>
+              <tbody id="nadsCreatives"></tbody>
+            </table>
+          </div>
+          <p class="nads-note" id="nadsCreativeNote"></p>
+        </section>
+
+        <!-- 검색광고 캠페인별 -->
+        <section class="panel nads-section" data-channels="all sa">
+          <div class="nads-section-head">
+            <h3>검색광고 캠페인별</h3>
+            <span class="nads-head-sub" id="nadsSaSub"></span>
+          </div>
+          <div class="nads-table-wrap">
+            <table class="top-table nads-table nads-table-sa">
+              <thead>
+                <tr>
+                  <th>캠페인</th>
+                  <th>유형</th>
+                  <th class="num">노출</th>
+                  <th class="num">클릭</th>
+                  <th class="num">비용</th>
+                  <th class="num">평균 순위</th>
+                  <th class="num">전환</th>
+                </tr>
+              </thead>
+              <tbody id="nadsSaSpent"></tbody>
+              <tbody id="nadsSaToggleRow"></tbody>
+              <tbody id="nadsSaZero" hidden></tbody>
+            </table>
+          </div>
+        </section>
+      </main>
+    </div>
+    <div class="toast" id="toast"></div>
+    <script defer src="config.js?v=20260520-heatmap"></script>
+    <script defer src="admin.js?v=20260911-emblem"></script>
+    <script defer src="naver-ads.js?v=20261130-naver"></script>
+  </body>
+</html>
