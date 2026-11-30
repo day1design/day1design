@@ -99,6 +99,7 @@ const SOURCE_LABELS = {
   viral_blog: "바이럴 블로그",
   viral_insta: "바이럴 인스타",
   viral_threads: "바이럴 스레드",
+  viral_page: "바이럴 페이지",
   meta: "Meta",
   google: "Google",
   naver: "Naver",
@@ -116,12 +117,14 @@ const SOURCE_LABELS = {
 // - viral-*: 바이럴 채널 링크(매거진 랜딩 /lp/mag, utm_campaign gn-mag, 2026-11-21 사용자 지시).
 //   인스타·스레드·네이버 블로그 안에서 눌러 리퍼러가 instagram.com·threads.com·m.blog.naver.com
 //   이어도 바이럴로 센다.
+//   viral-page 는 바이럴 Facebook 페이지(2026-11-30). facebook.com 리퍼러·fbclid 가 붙어도 Meta 로 세지 않는다.
 // - naver-gfa: 네이버 성과형 디스플레이 광고(GFA, /lp/all, utm_campaign gfa-conv, 2026-11-26).
 //   naver 가 들어 있어 검색·블로그 유입과 같은 naver 로 합쳐지던 것을 광고 출처로 따로 센다.
 const EXACT_UTM_SOURCES = new Map([
   ["viral-blog", "viral_blog"],
   ["viral-insta", "viral_insta"],
   ["viral-thread", "viral_threads"],
+  ["viral-page", "viral_page"],
   ["naver-gfa", "naver_gfa"],
 ]);
 

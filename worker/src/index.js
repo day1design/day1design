@@ -50,6 +50,7 @@ import { withPublicCache } from "./lib/public-cache.js";
 import { jsonError } from "./lib/response.js";
 import { notifyTelegram, notifyInfra } from "./lib/telegram.js";
 import { runNaverSaCron } from "./lib/naver-sa.js";
+import { checkNaverGfaStale, handleNaverGfaIngest } from "./routes/naver-gfa.js";
 import { createServices } from "./lib/services.js";
 import { accessDenied, authorizeRequest } from "./lib/access.js";
 import { queueAudit } from "./lib/audit-log.js";
@@ -186,6 +187,9 @@ async function handleApi(request, env, ctx, path) {
     } else {
       res = await handleMetaFormSchema(request, env, ctx, services);
     }
+  } else if (path === "/api/naver-gfa/ingest") {
+    // 데이원 맥1 GFA 수집기(서버-서버, 시크릿 헤더) — 일별 성과 저장·실패 보고
+    res = await handleNaverGfaIngest(request, env);
   } else if (path === "/api/meta-lead/heartbeat") {
     // 아이맥 폴러 생존 신호 (같은 META_LEAD_SECRET 사용)
     if (request.method !== "POST") {
@@ -368,6 +372,8 @@ export default {
     // 네이버 검색광고 통계: 매시간 회차에서만. KST 09시 = 최근 3일 재수집, 그 밖 = 과거분 7일씩 백필.
     // 실패해도 다른 작업과 분리되도록 별도 waitUntil 로 둔다.
     if (event.cron === "0 * * * *") {
+      // 네이버 GFA: 수집은 데이원 맥1이 한다. 여기서는 마지막 성공이 30시간을 넘으면 하루 한 번 알린다.
+      ctx.waitUntil(checkNaverGfaStale(env).catch(() => ({ skipped: "naver_gfa_stale_error" })));
       ctx.waitUntil(
         runNaverSaCron(env).catch((e) =>
           notifyInfra(

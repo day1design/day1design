@@ -149,6 +149,7 @@ const SOURCE_LABEL_MAP = {
   viral_blog: "바이럴 블로그",
   viral_insta: "바이럴 인스타",
   viral_threads: "바이럴 스레드",
+  viral_page: "바이럴 페이지",
   meta: "Meta",
   google: "Google",
   naver: "Naver",
@@ -1216,6 +1217,7 @@ const SOURCE_LABELS_EXPORT = {
   viral_blog: "바이럴 블로그",
   viral_insta: "바이럴 인스타",
   viral_threads: "바이럴 스레드",
+  viral_page: "바이럴 페이지",
   meta: "Meta 광고",
   google: "Google",
   naver: "Naver",
@@ -2246,6 +2248,7 @@ const VISIT_EXACT_SOURCES = new Map([
   ["viral-blog", "viral_blog"],
   ["viral-insta", "viral_insta"],
   ["viral-thread", "viral_threads"],
+  ["viral-page", "viral_page"],
   ["naver-gfa", "naver_gfa"],
 ]);
 

@@ -835,6 +835,7 @@ test("바이럴 utm_source 3종은 리퍼러가 인스타·스레드·네이버 
     ["viral-blog", "m.blog.naver.com", "viral_blog", "바이럴 블로그"],
     ["viral-insta", "instagram.com", "viral_insta", "바이럴 인스타"],
     ["viral-thread", "www.threads.com", "viral_threads", "바이럴 스레드"],
+    ["viral-page", "m.facebook.com", "viral_page", "바이럴 페이지"],
   ];
   for (const [utmSource, referrer, key, label] of cases) {
     const { res, created } = await submit({

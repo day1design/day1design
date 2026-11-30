@@ -69,6 +69,10 @@ export function classifyAccess(request, opts = {}) {
   if (path === "/api/brief" || path.startsWith("/api/brief/")) {
     return { role: "integration", method, path };
   }
+  // 데이원 맥1 GFA 수집기도 서버-서버라 Origin 이 없다. 시크릿 헤더 검증은 naver-gfa.js 가 한다
+  if (path === "/api/naver-gfa/ingest") {
+    return { role: "integration", method, path };
+  }
   if (path === "/" || path === "/api") return { role: "main", method, path };
   if (path.startsWith("/api/auth") || path.startsWith("/api/upload")) {
     return { role: "admin", method, path };

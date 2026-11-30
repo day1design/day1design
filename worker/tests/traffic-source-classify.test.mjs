@@ -159,6 +159,14 @@ test("[가드] 바이럴 utm_source 3종은 정확히 일치하면 바이럴 채
   assert.equal(g("viral-insta", "paid", "Paid Social"), "viral_insta");
   assert.equal(g("viral-thread", "www.threads.com", "Organic Social"), "viral_threads");
   assert.equal(g("viral-blog", "m.blog.naver.com", "Referral"), "viral_blog");
+  // 바이럴 Facebook 페이지(2026-11-30): facebook 단서가 같이 실려도 Meta(facebook)로 세지 않는다
+  assert.equal(ch("viral-page"), "viral_page");
+  assert.equal(g("viral-page", "m.facebook.com", "Organic Social"), "viral_page");
+  assert.equal(g("viral-page", "fbclid", "Paid Social"), "viral_page");
+  assert.equal(
+    classifyTrafficSource({ source: "viral-page", medium: "", channelGroup: "" }).name,
+    "바이럴 페이지",
+  );
   assert.equal(
     classifyTrafficSource({ source: "viral-blog", medium: "", channelGroup: "" }).name,
     "바이럴 블로그",
@@ -174,6 +182,8 @@ test("[가드] 바이럴 utm_source 가 없거나 다르면 예전 판정 그대
   assert.equal(ch("viral-instagram"), "instagram");
   assert.equal(ch("viral-threads"), "threads");
   assert.equal(ch("viral-blog-naver"), "naver");
+  assert.notEqual(ch("viral-pages"), "viral_page");
+  assert.equal(ch("m.facebook.com"), "facebook");
 });
 
 // 네이버 성과형 디스플레이 광고(GFA)는 /lp/all 로 보내고 utm_source 를 정확히 naver-gfa 로
