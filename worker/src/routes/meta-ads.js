@@ -13,8 +13,14 @@ import { jsonOk, jsonError } from "../lib/response.js";
 import { verifyAdmin, timingSafeEqual } from "../lib/auth.js";
 import { notifyTelegram } from "../lib/telegram.js";
 import { generateId, d1Create, d1Update } from "../lib/d1.js";
+import { edgeCacheGet, edgeCachePut } from "../lib/edge-cache.js";
 
 const META_API_VERSION = "v18.0";
+// Graph 호출 하나가 걸려도 cron 이 끝없이 기다리지 않게 한다. 기간 인사이트는 수 초가 걸리므로 넉넉히 둔다
+const META_FETCH_TIMEOUT_MS = 30000;
+function metaFetch(url) {
+  return fetch(url, { signal: AbortSignal.timeout(META_FETCH_TIMEOUT_MS) });
+}
 const CAMPAIGN_FIELDS = "campaign_id,campaign_name";
 const AD_FIELDS = "ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name";
 const INSIGHT_METRICS = [
@@ -346,6 +352,7 @@ export async function prewarmOverviewCache(env) {
     try {
       const r = await fetch(u, {
         headers: { "x-internal-secret": env.META_INTERNAL_SECRET },
+        signal: AbortSignal.timeout(META_FETCH_TIMEOUT_MS),
       });
       if (r.ok) done++;
     } catch {}
@@ -440,7 +447,8 @@ async function listCampaigns(request, env) {
        FROM MetaAdsDaily
        WHERE Level = 'campaign' AND Date BETWEEN ? AND ?
        GROUP BY EntityId
-       ORDER BY Spend DESC`,
+       ORDER BY Spend DESC
+       LIMIT 500`,
     )
       .bind(startDate, endDate)
       .all();
@@ -490,7 +498,8 @@ async function listDaily(request, env) {
        FROM MetaAdsDaily
        WHERE Level = 'account' AND Date BETWEEN ? AND ?
        GROUP BY Date
-       ORDER BY Date ASC`,
+       ORDER BY Date ASC
+       LIMIT 1000`,
     )
       .bind(startDate, endDate)
       .all();
@@ -576,12 +585,12 @@ async function listAds(request, env) {
   const order = (url.searchParams.get("order") || "top").toLowerCase();
   const limit = Math.max(
     1,
-    Math.min(200, parseInt(url.searchParams.get("limit") || "20", 10)),
+    Math.min(200, parseInt(url.searchParams.get("limit") || "20", 10) || 20),
   );
   // 페이지네이션. 광고가 늘어도 한 번에 다 긁지 않도록 offset 을 받는다
-  const offset = Math.max(
-    0,
-    parseInt(url.searchParams.get("offset") || "0", 10),
+  const offset = Math.min(
+    10000,
+    Math.max(0, parseInt(url.searchParams.get("offset") || "0", 10) || 0),
   );
   const sortMap = {
     spend: "Spend",
@@ -712,7 +721,7 @@ async function listBreakdown(request, env) {
   const dim = String(url.searchParams.get("dim") || "platform");
   const limit = Math.max(
     1,
-    Math.min(50, parseInt(url.searchParams.get("limit") || "20", 10)),
+    Math.min(50, parseInt(url.searchParams.get("limit") || "20", 10) || 20),
   );
   try {
     const res = await env.DB.prepare(
@@ -777,7 +786,8 @@ async function listDow(request, env) {
        FROM MetaAdsDaily
        WHERE Level = 'account' AND Date BETWEEN ? AND ?
        GROUP BY Dow
-       ORDER BY Dow`,
+       ORDER BY Dow
+       LIMIT 7`,
     )
       .bind(range.startDate, range.endDate)
       .all();
@@ -820,7 +830,8 @@ async function listHourHeatmap(request, env) {
        FROM MetaAdsBreakdown
        WHERE Dimension = 'hour' AND Date BETWEEN ? AND ?
        GROUP BY Dow, Hour
-       ORDER BY Dow, Hour`,
+       ORDER BY Dow, Hour
+       LIMIT 200`,
     )
       .bind(range.startDate, range.endDate)
       .all();
@@ -1197,8 +1208,9 @@ export async function runBackfillChunk(env, ctx, { force = false } = {}) {
   const endDate = kstYesterday();
   const chunks = buildBackfillChunks(BACKFILL_START_DATE, endDate);
   const doneRows = await env.DB.prepare(
-    `SELECT DateRangeStart FROM MetaSyncLog
-      WHERE SyncType = ? AND Status = 'success'`,
+    `SELECT DISTINCT DateRangeStart FROM MetaSyncLog
+      WHERE SyncType = ? AND Status = 'success'
+      LIMIT 200`,
   )
     .bind(BACKFILL_CHUNK_TYPE)
     .all();
@@ -1653,7 +1665,7 @@ export async function fetchInsights(token, accountId, startDate, endDate, level)
   const all = [];
   const MAX_PAGES = 12; // subrequest 한도 보호. 기간은 청크로 잘라 들어온다
   for (let page = 0; page < MAX_PAGES && url; page++) {
-    const res = await fetch(url);
+    const res = await metaFetch(url);
     const data = await res.json();
     if (!res.ok) {
       const err = new Error(
@@ -1689,7 +1701,7 @@ async function fetchCampaignMeta(token, accountId) {
     access_token: token,
   });
   const url = `https://graph.facebook.com/${META_API_VERSION}/act_${accountId}/campaigns?${params}`;
-  const res = await fetch(url);
+  const res = await metaFetch(url);
   const data = await res.json();
   if (!res.ok) {
     const err = new Error(
@@ -1726,6 +1738,12 @@ function imageContentType(value) {
 const THUMB_MAX_IDS = 40;
 // 미스 1건당 외부요청 2회(Graph + 원본). CF Free subrequest 50 한도를 넘지 않도록 제한.
 const THUMB_MAX_FETCH_PER_CALL = 15;
+const THUMB_FETCH_TIMEOUT_MS = 5000;
+// 받아오지 못한 크리에이티브(삭제된 소재 등)는 이 시간 동안 Graph 를 다시 부르지 않는다.
+// 없으면 화면을 열 때마다 같은 실패를 최대 15건씩 되풀이한다. 캐시 한 건을 읽고, 바뀐 때만 한 번 쓴다.
+const THUMB_MISS_CACHE = "meta-ads-thumb-miss:v1";
+const THUMB_MISS_TTL_S = 3 * 60 * 60;
+const THUMB_MISS_MAX = 200;
 
 // 크리에이티브 1건을 R2 로 복사. 성공하면 true.
 async function mirrorCreativeThumb(env, creativeId, key) {
@@ -1739,13 +1757,14 @@ async function mirrorCreativeThumb(env, creativeId, key) {
     });
     const res = await fetch(
       `https://graph.facebook.com/${META_API_VERSION}/${creativeId}?${params}`,
+      { signal: AbortSignal.timeout(THUMB_FETCH_TIMEOUT_MS) },
     );
     const data = await res.json();
     if (res.ok) srcUrl = String(data?.thumbnail_url || data?.image_url || "");
   } catch {}
   if (!/^https:\/\//.test(srcUrl)) return false;
   try {
-    const img = await fetch(srcUrl);
+    const img = await fetch(srcUrl, { signal: AbortSignal.timeout(THUMB_FETCH_TIMEOUT_MS) });
     if (!img.ok) return false;
     const contentType = imageContentType(img.headers.get("content-type"));
     const buf = await img.arrayBuffer();
@@ -2182,6 +2201,12 @@ async function getAdThumbUrls(request, env) {
 
   const urls = {};
   let fetched = 0;
+  const now = Date.now();
+  const misses = {};
+  for (const [id, at] of Object.entries((await edgeCacheGet(THUMB_MISS_CACHE)) || {})) {
+    if (now - Number(at) < THUMB_MISS_TTL_S * 1000) misses[id] = Number(at);
+  }
+  let missChanged = false;
   for (const id of ids) {
     const key = `${THUMB_R2_PREFIX}${id}`;
     let exists = false;
@@ -2190,6 +2215,15 @@ async function getAdThumbUrls(request, env) {
     } catch {}
     if (exists) {
       urls[id] = `${base}/${key}`;
+      if (misses[id]) {
+        delete misses[id];
+        missChanged = true;
+      }
+      continue;
+    }
+    // 최근에 실패한 것은 기다린다(폴백 아이콘 유지)
+    if (misses[id]) {
+      urls[id] = null;
       continue;
     }
     // 한 번에 다 받지 않는다 — 남은 건 다음 호출에서 채워진다
@@ -2198,9 +2232,18 @@ async function getAdThumbUrls(request, env) {
       continue;
     }
     fetched += 1;
-    urls[id] = (await mirrorCreativeThumb(env, id, key))
-      ? `${base}/${key}`
-      : null;
+    const copied = await mirrorCreativeThumb(env, id, key);
+    urls[id] = copied ? `${base}/${key}` : null;
+    if (!copied) {
+      misses[id] = now;
+      missChanged = true;
+    }
+  }
+  if (missChanged) {
+    const kept = Object.entries(misses)
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, THUMB_MISS_MAX);
+    await edgeCachePut(THUMB_MISS_CACHE, Object.fromEntries(kept), THUMB_MISS_TTL_S);
   }
   return jsonOk({ urls });
 }
@@ -2483,7 +2526,7 @@ export async function fetchBreakdown(
       throw err;
     }
     seen.add(url);
-    const res = await fetch(url);
+    const res = await metaFetch(url);
     const data = await res.json();
     if (!res.ok) {
       const err = new Error(

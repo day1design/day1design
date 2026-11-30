@@ -397,10 +397,159 @@ export async function handleNaverAdsSummary(request, env, ctx) {
   if (!(await verifyAdmin(request, env))) return jsonError(401, "Unauthorized");
   const range = resolveRange(new URL(request.url).searchParams);
   if (range.error) return jsonError(400, range.error);
-  const ns = `naver-ads-summary:${CACHE_VERSION}:${range.from}:${range.to}`;
+  const ns = summaryCacheKey(range);
   const cached = await edgeCacheGet(ns);
   if (cached) return json(cached);
   const data = await buildSummary(env, range);
   await edgeCachePut(ns, data, CACHE_TTL_SECONDS, ctx);
   return json(data);
+}
+
+// ─── 아침 보고 3장 「Naver 광고」 블록 (2026-11-30) ─────────────────────
+// 아이맥 마케팅효율봇이 GET /api/brief/marketing?range=custom&start=D&end=D&naver=1 로 받아 간다(brief.js 가 붙인다).
+// yesterday·last7 은 위 shapeSummary 결과 그대로라 카드 숫자와 관리자 화면 숫자가 같다.
+// 형식은 workers/imac-mkt-brief-bot/naver-card.mjs 머리말이 기준이다.
+//   { version, date: D, yesterday: 요약(D~D), last7: 요약(D-6~D),
+//     daily: [{date, gfaCost, saCost, gfaClicks, saClicks, impressions, clicks, visits, leads, firstTouchLeads}] ×7,
+//     gfaCollectedFor: 마지막 GFA 수집이 덮은 마지막 날 | null }
+export const NAVER_BRIEF_VERSION = 1;
+const BRIEF_DAYS = 7;
+
+// 관리자 요약과 같은 캐시 칸을 쓴다(같은 기간이면 서로의 계산을 재사용한다)
+export const summaryCacheKey = (range) =>
+  `naver-ads-summary:${CACHE_VERSION}:${range.from}:${range.to}`;
+
+// GFA 수집 성공 때 남는 lastRange('YYYY-MM-DD~YYYY-MM-DD')의 끝 날짜. 형식이 틀리면 null
+export function collectedFor(lastRange) {
+  const m = /^\s*(\d{4}-\d{2}-\d{2})\s*~\s*(\d{4}-\d{2}-\d{2})\s*$/.exec(
+    String(lastRange ?? ""),
+  );
+  return m && isValidDate(m[1]) && isValidDate(m[2]) && m[1] <= m[2]
+    ? m[2]
+    : null;
+}
+
+// 브리프 블록에만 필요한 조회(7일 구간). 모두 인덱스를 타고 LIMIT 으로 묶는다.
+export function briefExtraStatements(db, range) {
+  const { from, to } = range;
+  const { start, end } = utcBounds(from, to);
+  const sql = [
+    // 2 GFA 링크 방문 세션, KST 날짜별 (covering idx_analytics_pageviews_day_source_session)
+    [
+      `SELECT DayKey AS day, COUNT(DISTINCT SessionId) AS n
+         FROM AnalyticsPageViews
+        WHERE DayKey >= ? AND DayKey <= ? AND UtmSource = ? AND SessionId <> ''
+        GROUP BY DayKey ORDER BY DayKey LIMIT ?`,
+      [from, to, GFA_UTM_SOURCE, BRIEF_DAYS + 1],
+    ],
+    // 3 접수, KST 날짜별 (마지막 유입 / 첫 유입). 요약 8 번과 같은 조건·인덱스.
+    // SubmittedAt 은 '…Z' 와 '…+0000'(Meta created_time) 이 섞여 datetime() 이 뒤쪽을 못 읽는다. 둘 다 UTC 라 앞 19자만 읽는다
+    [
+      `SELECT substr(datetime(substr(SubmittedAt, 1, 19), '+9 hours'), 1, 10) AS day,
+              COALESCE(SUM(CASE WHEN Source = ? THEN 1 ELSE 0 END), 0) AS leads,
+              COALESCE(SUM(CASE WHEN FirstSource = ? THEN 1 ELSE 0 END), 0) AS firstTouch
+         FROM Estimates
+        WHERE CrmTenantId = ? AND SubmittedAt >= ? AND SubmittedAt < ?
+          AND (Source = ? OR FirstSource = ?)
+          AND Status NOT IN ('작성중', '오류')
+        GROUP BY day ORDER BY day LIMIT ?`,
+      [
+        GFA_SOURCE,
+        GFA_SOURCE,
+        TENANT,
+        start,
+        end,
+        GFA_SOURCE,
+        GFA_SOURCE,
+        BRIEF_DAYS + 1,
+      ],
+    ],
+    // 4 마지막 GFA 수집 범위 (PK)
+    [
+      `SELECT Value AS value FROM NaverGfaSyncState WHERE Key = 'lastRange' LIMIT 1`,
+      [],
+    ],
+  ];
+  // 0·1 은 요약의 GFA·검색광고 날짜별 조회 그대로(요약은 날짜별 노출을 내려 주지 않는다)
+  return [
+    ...summaryStatements(db, range).slice(0, 2),
+    ...sql.map(([text, args]) => db.prepare(text).bind(...args)),
+  ];
+}
+
+// 캐시에 없는 요약과 블록 전용 조회를 D1 batch 한 번(subrequest 1회)으로 보낸다
+export async function buildNaverBrief(
+  env,
+  date,
+  { now = Date.now(), ctx } = {},
+) {
+  if (!isValidDate(date)) throw new Error("naver_brief_invalid_date");
+  const ranges = {
+    yesterday: { from: date, to: date, days: 1 },
+    last7: {
+      from: shiftDate(date, -(BRIEF_DAYS - 1)),
+      to: date,
+      days: BRIEF_DAYS,
+    },
+  };
+  const summaries = {};
+  const pending = [];
+  const statements = [];
+  for (const [key, range] of Object.entries(ranges)) {
+    const hit = await edgeCacheGet(summaryCacheKey(range));
+    if (hit?.daily) {
+      summaries[key] = hit;
+      continue;
+    }
+    const list = summaryStatements(env.DB, range, now);
+    pending.push({ key, range, at: statements.length, n: list.length });
+    statements.push(...list);
+  }
+  const extraAt = statements.length;
+  statements.push(...briefExtraStatements(env.DB, ranges.last7));
+  const results = await env.DB.batch(statements);
+  for (const p of pending) {
+    summaries[p.key] = shapeSummary(
+      p.range,
+      results.slice(p.at, p.at + p.n),
+      now,
+    );
+    await edgeCachePut(
+      summaryCacheKey(p.range),
+      summaries[p.key],
+      CACHE_TTL_SECONDS,
+      ctx,
+    );
+  }
+
+  const [gfaRows, saRows, visitRows, leadRows, stateRows] = results
+    .slice(extraAt)
+    .map(rowsOf);
+  const impressionsOf = (rows) =>
+    new Map(rows.map((r) => [r.date, num(r.impressions)]));
+  const gfaImp = impressionsOf(gfaRows);
+  const saImp = impressionsOf(saRows);
+  const visits = new Map(visitRows.map((r) => [r.day, num(r.n)]));
+  const leads = new Map(leadRows.map((r) => [r.day, r]));
+  const daily = summaries.last7.daily.map((r) => ({
+    date: r.date,
+    gfaCost: num(r.gfaCost),
+    saCost: num(r.saCost),
+    gfaClicks: num(r.gfaClicks),
+    saClicks: num(r.saClicks),
+    impressions: (gfaImp.get(r.date) || 0) + (saImp.get(r.date) || 0),
+    clicks: num(r.gfaClicks) + num(r.saClicks),
+    visits: visits.get(r.date) || 0,
+    leads: num(leads.get(r.date)?.leads),
+    firstTouchLeads: num(leads.get(r.date)?.firstTouch),
+  }));
+
+  return {
+    version: NAVER_BRIEF_VERSION,
+    date,
+    yesterday: summaries.yesterday,
+    last7: summaries.last7,
+    daily,
+    gfaCollectedFor: collectedFor(stateRows[0]?.value),
+  };
 }

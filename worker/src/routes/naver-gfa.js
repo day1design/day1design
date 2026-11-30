@@ -13,9 +13,12 @@ import { json, jsonError } from "../lib/response.js";
 import { notifyInfra } from "../lib/telegram.js";
 
 const MAX_BODY_CHARS = 2_000_000;
-const MAX_ENTITIES = 2_000;
-const MAX_DAILY = 20_000;
-const BATCH_SIZE = 50;
+// 한 요청이 보내는 D1 batch 수를 무료 플랜 subrequest 한도(50) 안에 묶는다.
+// (500 + 3,500 + 상태 3) ÷ 100 = 최대 41회. 수집기는 35일 × 엔티티 수십 개(수백 행)를 보낸다.
+// 예전 상한(2천 + 2만 ÷ 50 = 440회)이면 한도에 걸려 중간까지만 저장될 수 있었다.
+const MAX_ENTITIES = 500;
+const MAX_DAILY = 3_500;
+const BATCH_SIZE = 100;
 const LEVELS = new Set(["campaign", "adset", "creative"]);
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ID_RE = /^\d{1,20}$/;

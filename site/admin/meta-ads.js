@@ -62,6 +62,10 @@
   let effMetric = "cpm";
   let dowMetric = "spend";
   let hhMetric = "spend";
+  // 지표 전환(CPM·CPC·요일·시간대)은 받은 개요로 다시 그리기만 한다. 같은 응답을 다시 받지 않는다
+  let lastOverview = null;
+  // 기간을 빠르게 바꿀 때 늦게 도착한 앞선 응답이 화면을 덮지 않게 한다
+  let overviewSeq = 0;
   let adsSort = "spend";
   let adsOrder = "top";
 
@@ -1291,6 +1295,7 @@
     currentRangeKey = key;
     setRangeLabel(key);
     if (key === "custom" && (!customStart || !customEnd)) return;
+    const seq = ++overviewSeq;
 
     try {
       await adminUtil.ensureAuth();
@@ -1300,6 +1305,8 @@
       const ov = await adminUtil.api(
         `/api/meta-ads/overview?${qs}&sort=${adsSort}&order=${adsOrder}&limit=20`,
       );
+      if (seq !== overviewSeq) return;
+      lastOverview = ov;
       const summary = ov?.summary;
       const bd = ov?.breakdown || {};
 
@@ -1434,7 +1441,8 @@
         .querySelectorAll("[data-eff-metric]")
         .forEach((x) => x.classList.toggle("active", x === b));
       effMetric = b.dataset.effMetric;
-      loadAll(currentRangeKey);
+      if (lastOverview) renderEfficiency(lastOverview.efficiency);
+      else loadAll(currentRangeKey);
     });
   });
   document.querySelectorAll("[data-dow-metric]").forEach((b) => {
@@ -1443,7 +1451,8 @@
         .querySelectorAll("[data-dow-metric]")
         .forEach((x) => x.classList.toggle("active", x === b));
       dowMetric = b.dataset.dowMetric;
-      loadAll(currentRangeKey);
+      if (lastOverview) renderDow(lastOverview.dow?.rows);
+      else loadAll(currentRangeKey);
     });
   });
   document.querySelectorAll("[data-hh-metric]").forEach((b) => {
@@ -1452,7 +1461,8 @@
         .querySelectorAll("[data-hh-metric]")
         .forEach((x) => x.classList.toggle("active", x === b));
       hhMetric = b.dataset.hhMetric;
-      loadAll(currentRangeKey);
+      if (lastOverview) renderHeatmap(lastOverview.hourHeatmap?.cells);
+      else loadAll(currentRangeKey);
     });
   });
 

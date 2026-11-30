@@ -17,6 +17,7 @@ import { timingSafeEqual } from "../lib/auth.js";
 import { briefOverview } from "./meta-ads.js";
 import { briefSummary, briefFunnel } from "./analytics.js";
 import { BUDGET_BANDS, estimateBudget } from "../lib/estimate-budget.js";
+import { buildNaverBrief } from "./naver-ads.js";
 
 const MAX_DAYS = 180;
 // 금액별 집계에 읽는 접수 행 상한. 7일이면 수십 건이고, 180일을 불러도 이 안에 든다.
@@ -112,6 +113,11 @@ function resolveRange(url) {
   return byDays(Number(url.searchParams.get("days") || 30));
 }
 
+async function allResults(db, statements) {
+  if (typeof db.batch === "function") return db.batch(statements);
+  return Promise.all(statements.map((statement) => statement.all()));
+}
+
 async function readJson(res) {
   if (!res) return null;
   try {
@@ -148,14 +154,15 @@ async function collectLeads(env, period) {
   try {
     // runaway-ok: 아래 GROUP BY 4개는 출처·상태·일자·캠페인 수만큼만 행이 나오는 집계이고,
     // 기간은 resolveRange 가 MAX_DAYS(180일)로 자른다. 행을 읽는 금액별 조회만 LIMIT 를 둔다
-    const [totalRow, bySource, byStatus, daily, byCampaign, budgetRows] = await Promise.all(
+    // 여섯 조회를 D1 batch 한 번으로 보낸다(subrequest 1회). batch 가 없는 실행 환경은 하나씩 부른다
+    const [totalResult, bySource, byStatus, daily, byCampaign, budgetRows] = await allResults(
+      env.DB,
       [
         env.DB.prepare(
           `SELECT COUNT(*) AS n FROM Estimates
           WHERE SubmittedAt >= ? AND SubmittedAt < ?`,
         )
-          .bind(since, until)
-          .first(),
+          .bind(since, until),
         env.DB.prepare(
           `SELECT COALESCE(NULLIF(Source, ''), '미상') AS source, COUNT(*) AS n
            FROM Estimates
@@ -163,8 +170,7 @@ async function collectLeads(env, period) {
           GROUP BY source
           ORDER BY n DESC`,
         )
-          .bind(since, until)
-          .all(),
+          .bind(since, until),
         env.DB.prepare(
           `SELECT COALESCE(NULLIF(Status, ''), '미상') AS status, COUNT(*) AS n
            FROM Estimates
@@ -172,8 +178,7 @@ async function collectLeads(env, period) {
           GROUP BY status
           ORDER BY n DESC`,
         )
-          .bind(since, until)
-          .all(),
+          .bind(since, until),
         // 일자는 KST 로 끊는다. UTC 로 자르면 09시 이전 접수가 전날로 잡혀
         // 광고 일자별 지표와 하루씩 어긋난다.
         // Meta 입력양식 리드는 SubmittedAt 이 '2026-10-29T10:12:33+0000'(Meta created_time)
@@ -186,8 +191,7 @@ async function collectLeads(env, period) {
           GROUP BY day
           ORDER BY day ASC`,
         )
-          .bind(since, until)
-          .all(),
+          .bind(since, until),
         // 캠페인별 접수. Estimates.Campaign 에 광고 캠페인명이 그대로 들어와 있어
         // 광고비와 이름으로 붙일 수 있다. 이걸 안 주면 "어느 캠페인이 돈값을 하는가"를
         // 아무도 말할 수 없고, 보고는 총계만 읊는 평면적인 글이 된다
@@ -200,8 +204,7 @@ async function collectLeads(env, period) {
           GROUP BY campaign, platform
           ORDER BY n DESC`,
         )
-          .bind(since, until)
-          .all(),
+          .bind(since, until),
         // 접수 금액별. 예산 문구는 Detail 안에 있어 SQL 로 못 나눈다 → 행을 읽어
         // 관리자 KPI 와 같은 규칙(estimate-budget.js)으로 나눈다
         env.DB.prepare(
@@ -210,12 +213,11 @@ async function collectLeads(env, period) {
           WHERE SubmittedAt >= ? AND SubmittedAt < ?
           LIMIT ?`,
         )
-          .bind(since, until, BUDGET_ROW_LIMIT + 1)
-          .all(),
+          .bind(since, until, BUDGET_ROW_LIMIT + 1),
       ],
     );
 
-    out.total = Number(totalRow?.n) || 0;
+    out.total = Number(totalResult?.results?.[0]?.n) || 0;
     out.bySource = bySource?.results || [];
     out.byStatus = byStatus?.results || [];
     out.daily = daily?.results || [];
@@ -479,9 +481,12 @@ async function listRuns(request, env) {
   const url = new URL(request.url);
   const limit = Math.min(
     100,
-    Math.max(1, parseInt(url.searchParams.get("limit") || "20", 10)),
+    Math.max(1, parseInt(url.searchParams.get("limit") || "20", 10) || 20),
   );
-  const offset = Math.max(0, parseInt(url.searchParams.get("offset") || "0", 10));
+  const offset = Math.min(
+    10000,
+    Math.max(0, parseInt(url.searchParams.get("offset") || "0", 10) || 0),
+  );
 
   try {
     const [rows, countRow] = await Promise.all([
@@ -575,6 +580,9 @@ export async function handleBrief(request, env, ctx, services) {
 
   const period = resolveRange(url);
   const full = url.searchParams.get("full") === "1";
+  // naver=1: 아이맥 아침 보고 3장(Naver 광고, 원화)용 블록을 붙인다. 기준일은 구간 끝날(어제).
+  // 이 블록이 실패해도 브리프는 그대로 200 으로 나가고 naver 만 빠진다(봇은 두 장만 보낸다)
+  const wantNaver = url.searchParams.get("naver") === "1";
 
   // 하위 두 라우트는 같은 range 규칙을 쓴다 — "today"·"7"·"30" 은 기본 구간이고 그 밖은
   // custom 이다. 7·30 을 그대로 넘기는 이유는 어드민이 쓰는 캐시 키와 겹쳐 응답이 즉시
@@ -590,7 +598,7 @@ export async function handleBrief(request, env, ctx, services) {
   const trafficReq = sub(`/api/analytics/summary?${rangeQuery}`);
   const funnelReq = sub(`/api/analytics/funnel?${rangeQuery}`);
 
-  const [adsRaw, trafficRaw, funnelRaw, leads] = await Promise.all([
+  const [adsRaw, trafficRaw, funnelRaw, leads, naver] = await Promise.all([
     briefOverview(adsReq, env, ctx)
       .then(readJson)
       .catch(() => null),
@@ -601,6 +609,12 @@ export async function handleBrief(request, env, ctx, services) {
       .then(readJson)
       .catch(() => null),
     collectLeads(env, period),
+    wantNaver
+      ? buildNaverBrief(env, period.endDate, { ctx }).catch((e) => {
+          console.error("[brief/naver]", String(e?.message || e).slice(0, 200));
+          return null;
+        })
+      : null,
   ]);
 
   // 효율 계산은 언제나 껍질을 벗긴 쪽에서 한다. full=1 원본으로 계산하면
@@ -626,5 +640,6 @@ export async function handleBrief(request, env, ctx, services) {
     traffic,
     funnel: funnelRaw || { available: false },
     leads,
+    ...(naver ? { naver } : {}),
   });
 }

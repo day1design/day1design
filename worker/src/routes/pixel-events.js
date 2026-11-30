@@ -10,6 +10,7 @@ import { jsonOk, jsonError } from "../lib/response.js";
 import { verifyAdmin } from "../lib/auth.js";
 import { clientIP } from "../lib/security.js";
 import { generateId } from "../lib/d1.js";
+import { edgeCacheGet, edgeCachePut } from "../lib/edge-cache.js";
 
 // 공개 비콘이 적재할 수 있는 표준 이벤트 화이트리스트 (Lead 제외 — 서버 전용)
 const ALLOWED = new Set([
@@ -110,106 +111,141 @@ export async function logPixelEvent(env, row = {}) {
 }
 
 // ─── 어드민 집계 ───
-export async function handlePixelEventsAdmin(request, env) {
+// 화면을 열거나 기간 버튼을 누를 때마다 원장 조회 열 개를 다시 돌리지 않도록 결과를 2분 둔다.
+// 비콘은 계속 쌓이지만 이 화면은 흐름을 보는 곳이라 2분 늦어도 판단이 바뀌지 않는다.
+// 응답 모양을 바꾸면 ADMIN_CACHE_VERSION 을 올린다.
+const ADMIN_CACHE_TTL_S = 120;
+const ADMIN_CACHE_VERSION = "v1";
+// 일별 행(일자 × 이벤트 이름) 상한. 365일 × 이벤트 이름 약 20종. 넘으면 이벤트별 합계를 따로 센다.
+const DAILY_ROW_LIMIT = 8000;
+
+// 조회를 D1 batch 한 번으로 보낸다(subrequest 1회). batch 가 없는 실행 환경(테스트 등)은 하나씩 부른다.
+async function allResults(db, statements) {
+  if (typeof db.batch === "function") return db.batch(statements);
+  return Promise.all(statements.map((statement) => statement.all()));
+}
+const firstRow = (result) => (result?.results || [])[0] || null;
+
+export async function handlePixelEventsAdmin(request, env, ctx) {
   if (!(await verifyAdmin(request, env))) return jsonError(401, "Unauthorized");
   const url = new URL(request.url);
   const days = Math.min(
     Math.max(parseInt(url.searchParams.get("days") || "30", 10) || 30, 1),
     365,
   );
+  const cacheKey = `pixel-events-admin:${ADMIN_CACHE_VERSION}:${days}`;
+  const cached = await edgeCacheGet(cacheKey);
+  if (cached) return jsonOk(cached);
   const since = `strftime('%Y-%m-%dT%H:%M:%fZ','now','-${days} days')`;
 
-  const byName = await env.DB.prepare(
-    `SELECT event_name, COUNT(*) c FROM pixel_events WHERE created_at >= ${since} AND ${NOT_PROGRESS} GROUP BY event_name`,
-  ).all();
-  const nameCount = {};
-  for (const r of byName.results || []) nameCount[r.event_name] = r.c;
-
-  const daily = await env.DB.prepare(
-    `SELECT substr(created_at,1,10) d, event_name, COUNT(*) c
-       FROM pixel_events WHERE created_at >= ${since} AND ${NOT_PROGRESS}
-       GROUP BY d, event_name ORDER BY d ASC LIMIT 4000`,
-  ).all();
-
-  const bySource = await env.DB.prepare(
-    `SELECT COALESCE(NULLIF(source,''),'homepage') source, COUNT(*) c
-       FROM pixel_events WHERE created_at >= ${since} AND ${NOT_PROGRESS}
-       GROUP BY source ORDER BY c DESC LIMIT 12`,
-  ).all();
-
-  // 광고별 상호작용 (ad_id/ad 있는 것만), Lead 수 포함
-  const byAd = await env.DB.prepare(
-    `SELECT COALESCE(NULLIF(ad,''), NULLIF(ad_id,''), NULLIF(campaign,'')) label,
-            ad_id, campaign,
-            COUNT(*) total,
-            SUM(CASE WHEN event_name='Lead' THEN 1 ELSE 0 END) leads
-       FROM pixel_events
-       WHERE created_at >= ${since} AND ${NOT_PROGRESS} AND (ad_id <> '' OR ad <> '' OR campaign <> '')
-       GROUP BY label ORDER BY total DESC LIMIT 20`,
-  ).all();
-
-  const leadStat = await env.DB.prepare(
-    `SELECT COUNT(*) total, SUM(CASE WHEN event_id <> '' THEN 1 ELSE 0 END) dedup
-       FROM pixel_events WHERE created_at >= ${since} AND event_name='Lead'`,
-  ).first();
-
-  // CAPI 매칭 신호 진단 — Meta 가 전환을 광고에 붙일 수 있느냐는 사람을 알아볼
-  // 신호를 몇 개나 실어 보냈는지에 달려 있다. 전화번호 하나만 보내던 경로가
-  // 있는지 여기서 드러난다.
-  const matchRows = await env.DB.prepare(
-    `SELECT channel,
-            COALESCE(NULLIF(matched_fields,''),'(없음)') matched_fields,
-            capi_status,
-            COUNT(*) n
-       FROM pixel_events
-      WHERE created_at >= ${since} AND event_name='Lead'
-      GROUP BY channel, matched_fields, capi_status
-      ORDER BY n DESC LIMIT 30`,
-  ).all();
-
-  // 홈페이지 접수(브라우저를 거친 경로)와 실제 접수 레코드 수를 맞대어
-  // 계측이 새는지 본다. Meta 인스턴트폼은 브라우저를 안 거치므로 뺀다.
-  const leadReconcile = await env.DB.prepare(
-    `SELECT
-       (SELECT COUNT(*) FROM pixel_events
-         WHERE created_at >= ${since} AND event_name='Lead' AND channel <> 'capi') tracked,
-       (SELECT COUNT(*) FROM Estimates
+  const statements = [
+    // 일별 × 이벤트 이름. 이벤트별 합계도 여기서 더한다(예전에는 이벤트 이름 인덱스 전체를 따로 훑었다)
+    env.DB.prepare(
+      `SELECT substr(created_at,1,10) d, event_name, COUNT(*) c
+         FROM pixel_events WHERE created_at >= ${since} AND ${NOT_PROGRESS}
+         GROUP BY d, event_name ORDER BY d ASC LIMIT ${DAILY_ROW_LIMIT}`,
+    ),
+    env.DB.prepare(
+      `SELECT COALESCE(NULLIF(source,''),'homepage') source, COUNT(*) c
+         FROM pixel_events WHERE created_at >= ${since} AND ${NOT_PROGRESS}
+         GROUP BY source ORDER BY c DESC LIMIT 12`,
+    ),
+    // 광고별 상호작용 (ad_id/ad 있는 것만), Lead 수 포함
+    env.DB.prepare(
+      `SELECT COALESCE(NULLIF(ad,''), NULLIF(ad_id,''), NULLIF(campaign,'')) label,
+              ad_id, campaign,
+              COUNT(*) total,
+              SUM(CASE WHEN event_name='Lead' THEN 1 ELSE 0 END) leads
+         FROM pixel_events
+         WHERE created_at >= ${since} AND ${NOT_PROGRESS} AND (ad_id <> '' OR ad <> '' OR campaign <> '')
+         GROUP BY label ORDER BY total DESC LIMIT 20`,
+    ),
+    env.DB.prepare(
+      `SELECT COUNT(*) total, SUM(CASE WHEN event_id <> '' THEN 1 ELSE 0 END) dedup
+         FROM pixel_events WHERE created_at >= ${since} AND event_name='Lead'`,
+    ),
+    // CAPI 매칭 신호 진단 — Meta 가 전환을 광고에 붙일 수 있느냐는 사람을 알아볼
+    // 신호를 몇 개나 실어 보냈는지에 달려 있다. 전화번호 하나만 보내던 경로가
+    // 있는지 여기서 드러난다.
+    env.DB.prepare(
+      `SELECT channel,
+              COALESCE(NULLIF(matched_fields,''),'(없음)') matched_fields,
+              capi_status,
+              COUNT(*) n
+         FROM pixel_events
+        WHERE created_at >= ${since} AND event_name='Lead'
+        GROUP BY channel, matched_fields, capi_status
+        ORDER BY n DESC LIMIT 30`,
+    ),
+    // 홈페이지 접수(브라우저를 거친 경로)와 실제 접수 레코드 수를 맞대어
+    // 계측이 새는지 본다. Meta 인스턴트폼은 브라우저를 안 거치므로 뺀다.
+    env.DB.prepare(
+      `SELECT
+         (SELECT COUNT(*) FROM pixel_events
+           WHERE created_at >= ${since} AND event_name='Lead' AND channel <> 'capi') tracked,
+         (SELECT COUNT(*) FROM Estimates
+           WHERE SubmittedAt >= ${since} AND Status NOT IN ('작성중','오류')
+             AND Source <> 'meta') recorded`,
+    ),
+    env.DB.prepare(
+      `SELECT created_at, event_name, channel, event_id, page_path, source, campaign, ad, ad_id,
+              event_detail, estimate_id, capi_status
+         FROM pixel_events WHERE created_at >= ${since} AND ${NOT_PROGRESS}
+         ORDER BY created_at DESC LIMIT 200`,
+    ),
+    env.DB.prepare(
+      `SELECT COUNT(*) inquiries,
+              SUM(CASE WHEN ContactedAt <> '' OR Status IN ('상담중','견적완료','계약완료','전화상담 후 미진행','전화상담 후 미팅예약','전화상담 후 대기중') THEN 1 ELSE 0 END) contacted,
+              SUM(CASE WHEN Status='전화상담 후 미팅예약' THEN 1 ELSE 0 END) meetings,
+              SUM(CASE WHEN Status IN ('견적완료','계약완료') THEN 1 ELSE 0 END) quoted,
+              SUM(CASE WHEN Status='계약완료' THEN 1 ELSE 0 END) contracted,
+              SUM(CASE WHEN Status='계약완료' THEN COALESCE(NULLIF(ContractAmount,0), EstimateAmount, 0) ELSE 0 END) contract_value
+         FROM Estimates
+         WHERE SubmittedAt >= ${since} AND Status NOT IN ('작성중','오류')`,
+    ),
+    env.DB.prepare(
+      `SELECT COALESCE(NULLIF(MetaAd,''), NULLIF(MetaAdId,''), NULLIF(Campaign,''), '(미지정)') label,
+              MetaAdId ad_id,
+              COALESCE(NULLIF(MetaCampaign,''), NULLIF(UtmCampaign,''), NULLIF(Campaign,''), '') campaign,
+              COUNT(*) inquiries,
+              SUM(CASE WHEN ContactedAt <> '' OR Status IN ('상담중','견적완료','계약완료','전화상담 후 미진행','전화상담 후 미팅예약','전화상담 후 대기중') THEN 1 ELSE 0 END) contacted,
+              SUM(CASE WHEN Status IN ('견적완료','계약완료') THEN 1 ELSE 0 END) quoted,
+              SUM(CASE WHEN Status='계약완료' THEN 1 ELSE 0 END) contracted,
+              SUM(CASE WHEN Status='계약완료' THEN COALESCE(NULLIF(ContractAmount,0), EstimateAmount, 0) ELSE 0 END) contract_value
+         FROM Estimates
          WHERE SubmittedAt >= ${since} AND Status NOT IN ('작성중','오류')
-           AND Source <> 'meta') recorded`,
-  ).first();
+         GROUP BY label, ad_id, campaign
+         ORDER BY inquiries DESC, contract_value DESC LIMIT 30`,
+    ),
+  ];
+  const [
+    daily,
+    bySource,
+    byAd,
+    leadStatResult,
+    matchRows,
+    leadReconcileResult,
+    items,
+    outcomeResult,
+    byOutcome,
+  ] = await allResults(env.DB, statements);
+  const leadStat = firstRow(leadStatResult);
+  const leadReconcile = firstRow(leadReconcileResult);
+  const outcome = firstRow(outcomeResult);
 
-  const items = await env.DB.prepare(
-    `SELECT created_at, event_name, channel, event_id, page_path, source, campaign, ad, ad_id,
-            event_detail, estimate_id, capi_status
-       FROM pixel_events WHERE created_at >= ${since} AND ${NOT_PROGRESS}
-       ORDER BY created_at DESC LIMIT 200`,
-  ).all();
-
-  const outcome = await env.DB.prepare(
-    `SELECT COUNT(*) inquiries,
-            SUM(CASE WHEN ContactedAt <> '' OR Status IN ('상담중','견적완료','계약완료','전화상담 후 미진행','전화상담 후 미팅예약','전화상담 후 대기중') THEN 1 ELSE 0 END) contacted,
-            SUM(CASE WHEN Status='전화상담 후 미팅예약' THEN 1 ELSE 0 END) meetings,
-            SUM(CASE WHEN Status IN ('견적완료','계약완료') THEN 1 ELSE 0 END) quoted,
-            SUM(CASE WHEN Status='계약완료' THEN 1 ELSE 0 END) contracted,
-            SUM(CASE WHEN Status='계약완료' THEN COALESCE(NULLIF(ContractAmount,0), EstimateAmount, 0) ELSE 0 END) contract_value
-       FROM Estimates
-       WHERE SubmittedAt >= ${since} AND Status NOT IN ('작성중','오류')`,
-  ).first();
-
-  const byOutcome = await env.DB.prepare(
-    `SELECT COALESCE(NULLIF(MetaAd,''), NULLIF(MetaAdId,''), NULLIF(Campaign,''), '(미지정)') label,
-            MetaAdId ad_id,
-            COALESCE(NULLIF(MetaCampaign,''), NULLIF(UtmCampaign,''), NULLIF(Campaign,''), '') campaign,
-            COUNT(*) inquiries,
-            SUM(CASE WHEN ContactedAt <> '' OR Status IN ('상담중','견적완료','계약완료','전화상담 후 미진행','전화상담 후 미팅예약','전화상담 후 대기중') THEN 1 ELSE 0 END) contacted,
-            SUM(CASE WHEN Status IN ('견적완료','계약완료') THEN 1 ELSE 0 END) quoted,
-            SUM(CASE WHEN Status='계약완료' THEN 1 ELSE 0 END) contracted,
-            SUM(CASE WHEN Status='계약완료' THEN COALESCE(NULLIF(ContractAmount,0), EstimateAmount, 0) ELSE 0 END) contract_value
-       FROM Estimates
-       WHERE SubmittedAt >= ${since} AND Status NOT IN ('작성중','오류')
-       GROUP BY label, ad_id, campaign
-       ORDER BY inquiries DESC, contract_value DESC LIMIT 30`,
-  ).all();
+  const nameCount = {};
+  const dailyRows = daily?.results || [];
+  if (dailyRows.length < DAILY_ROW_LIMIT) {
+    for (const r of dailyRows) {
+      nameCount[r.event_name] = (nameCount[r.event_name] || 0) + Number(r.c || 0);
+    }
+  } else {
+    // 일별 행이 상한에 닿으면 합계가 모자랄 수 있다 — 그때만 이벤트별로 따로 센다
+    const byName = await env.DB.prepare(
+      `SELECT event_name, COUNT(*) c FROM pixel_events WHERE created_at >= ${since} AND ${NOT_PROGRESS} GROUP BY event_name LIMIT 100`,
+    ).all();
+    for (const r of byName.results || []) nameCount[r.event_name] = r.c;
+  }
 
   const dailyMap = {};
   for (const r of daily.results || []) {
@@ -229,7 +265,7 @@ export async function handlePixelEventsAdmin(request, env) {
   const leadTotal = Number(leadStat?.total || 0);
   const leadDedup = Number(leadStat?.dedup || 0);
 
-  return jsonOk({
+  const body = {
     days,
     kpi: {
       total,
@@ -307,5 +343,7 @@ export async function handlePixelEventsAdmin(request, env) {
       contractValue: Number(r.contract_value || 0),
     })),
     items: items.results || [],
-  });
+  };
+  await edgeCachePut(cacheKey, body, ADMIN_CACHE_TTL_S, ctx);
+  return jsonOk(body);
 }
