@@ -48,6 +48,7 @@ import {
   edgeCachePut,
   edgeCacheDeleteMany,
 } from "../lib/edge-cache.js";
+import { handleEstimateListView } from "../lib/estimate-list.js";
 import {
   archiveAttemptToR2,
   looksHuman,
@@ -584,6 +585,7 @@ export async function handleEstimates(
     if (!(await verifyAdmin(request, env)))
       return jsonError(401, "Unauthorized");
     const id = idMatch[1];
+    if (request.method === "GET") return getEstimate(id, services);
     if (request.method === "PATCH")
       return patchEstimate(request, env, id, ctx, services);
     if (request.method === "DELETE")
@@ -1736,8 +1738,38 @@ async function uploadField(form, fieldName, folder, prefix, services, policy) {
   return urls;
 }
 
+// 관리자 화면이 받는 접수 한 건의 모양(전체 목록·상세 공통)
+function adminRecordShape(r) {
+  return {
+    id: r.id,
+    ...r.fields,
+    ConceptFiles: safeJsonParse(r.fields.ConceptFiles),
+    FloorPlans: safeJsonParse(r.fields.FloorPlans),
+    // 기기는 저장된 UA 원문으로 다시 읽는다 — 기종 표가 늘면 옛 접수 표기도 함께 고쳐진다.
+    DeviceInfo: r.fields.UserAgent
+      ? describeDevice(r.fields.UserAgent) || r.fields.DeviceInfo || ""
+      : r.fields.DeviceInfo || "",
+    // Meta 광고 출처(플랫폼·캠페인·소재). 텔레그램 광고정보 블록과 같은 계산이다.
+    AdSource: describeAdSource(r.fields),
+  };
+}
+
+// 상담신청 화면은 목록에서 줄을 열 때 이 한 건만 받는다.
+async function getEstimate(id, services) {
+  if (!/^rec[a-zA-Z0-9]{14}$/.test(id)) return jsonError(400, "Invalid id");
+  try {
+    return jsonOk({ estimate: adminRecordShape(await services.estimates.get(id)) });
+  } catch (e) {
+    if (e.notFound) return jsonError(404, "Estimate not found");
+    return jsonError(500, "Lookup failed");
+  }
+}
+
 async function listEstimates(request, env, ctx, services) {
   const url = new URL(request.url);
+  // 상담신청·유입통계 화면은 요약 색인에서 한 페이지·통계·엑셀(CSV)만 받는다(lib/estimate-list.js).
+  // 파라미터 없는 전체 목록은 다른 호출자가 있을 수 있어 그대로 둔다.
+  if (url.searchParams.has("view")) return handleEstimateListView(request, url, env, ctx);
   const status = url.searchParams.get("status");
   const ns = listCacheNs(status);
   const cached = await edgeCacheGet(ns);
@@ -1755,18 +1787,7 @@ async function listEstimates(request, env, ctx, services) {
     ? all
     : all.filter((r) => r.fields.Status !== "작성중");
   const payload = {
-    records: records.map((r) => ({
-      id: r.id,
-      ...r.fields,
-      ConceptFiles: safeJsonParse(r.fields.ConceptFiles),
-      FloorPlans: safeJsonParse(r.fields.FloorPlans),
-      // 기기는 저장된 UA 원문으로 다시 읽는다 — 기종 표가 늘면 옛 접수 표기도 함께 고쳐진다.
-      DeviceInfo: r.fields.UserAgent
-        ? describeDevice(r.fields.UserAgent) || r.fields.DeviceInfo || ""
-        : r.fields.DeviceInfo || "",
-      // Meta 광고 출처(플랫폼·캠페인·소재). 텔레그램 광고정보 블록과 같은 계산이다.
-      AdSource: describeAdSource(r.fields),
-    })),
+    records: records.map(adminRecordShape),
   };
   await edgeCachePut(ns, payload, CACHE_TTL, ctx);
   return jsonOk(payload);

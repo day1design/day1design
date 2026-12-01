@@ -1,5 +1,10 @@
 // ========== 상담신청 관리 ==========
-let records = [];
+// 목록은 페이지 단위로 받는다(워커 lib/estimate-list.js). rows 는 지금까지 받은 줄,
+// detailCache 는 열어 본 접수의 전체 항목(GET /api/estimates/:id)이다.
+let rows = [];
+let listState = { total: 0, nextCursor: "", days: {}, truncated: false };
+let lastStats = null;
+let detailCache = {};
 let selectedId = null;
 let memoCache = {}; // { estimateId: [memos] }
 let historyCache = {}; // { estimateId: history }
@@ -242,22 +247,6 @@ function cardKeywordHtml(r) {
 // 상세 모달의 유입 정보 — 첫 진입 주소 전체(호스트+뒷부분)와 검색어.
 // 블로그 유입이면 "어느 글에서 왔는지"가 이 링크로 바로 열린다.
 // RefPath 는 2026-08-11 부터 쌓이므로 그 이전 접수건은 호스트까지만 나온다.
-// 표준 필드로 흡수되지 않은 폼 응답만 { 질문: 답변 } 으로 추린다.
-// 엑셀 열·상담카드 행이 이 결과를 그대로 따라가므로, 폼에 질문이 늘면 열과 행도 같이 는다.
-function metaAnswerMap(r) {
-  let parsed = [];
-  try {
-    parsed = JSON.parse(r.MetaFieldData || "[]");
-  } catch {
-    return {};
-  }
-  if (!Array.isArray(parsed)) return {};
-  const map = {};
-  for (const p of parsed) {
-    if (p && p.q && p.a && !p.f) map[String(p.q)] = String(p.a);
-  }
-  return map;
-}
 
 // Meta 인스턴트폼 응답 원문(질문·답변 그대로). Meta 쪽 입력폼 질문이 바뀌어도
 // 이 목록이 새 질문을 그대로 보여주므로 상담카드를 손볼 필요가 없다.
@@ -312,23 +301,6 @@ function inflowDetailRows(r) {
   return `
           <dt>유입 링크</dt><dd class="est-inflow-link">${linkCell}</dd>
           ${keyword ? `<dt>검색어</dt><dd><b>${escapeHtml(keyword)}</b></dd>` : ""}`;
-}
-
-// 채널 집계의 기준 — 끝(Source)이 아니라 첫 유입(FirstSource) 이다.
-// 끝 기준이면 홈페이지를 거쳐 문의한 고객이 전부 "홈페이지"로 뭉쳐 네이버·구글이
-// 묻힌다(8월 실측: 네이버 유입 3건 중 1건만 잡혔다). Meta 리드는 홈페이지를
-// 거치지 않아 FirstSource 가 없으므로 Source(meta) 로 떨어진다.
-function channelEntry(r) {
-  const raw =
-    String(r?.FirstSource || "").trim() ||
-    String(r?.Source || "homepage").trim();
-  const key = sourceKey(raw);
-  if (key === "naver") {
-    return { key, label: sourceLabelDetailed(key, r?.FirstReferrer) };
-  }
-  // 첫 유입이 홈페이지 = 꼬리표 없는 직접 진입. 매체와 구분되게 라벨을 붙인다
-  if (key === "homepage") return { key, label: "홈페이지(직접)" };
-  return { key, label: SOURCE_LABEL_MAP[key] };
 }
 
 // 리퍼러가 지워져 출처가 미상인 접수에만 단서를 붙인다 — 이미 출처가 잡힌 건에는
@@ -806,17 +778,6 @@ const BUDGET_KIND_NOTE = {
   inferred: "숫자만 적어 단위 추정",
 };
 
-function budgetBucketKey(b) {
-  if (b.band >= 0) return BUDGET_BANDS[b.band].key;
-  if (b.kind === "undecided") return BUDGET_UNDECIDED.key;
-  return b.kind === "unclear" ? BUDGET_CHECK.key : BUDGET_NONE.key;
-}
-
-function budgetFiltered(list) {
-  if (!budgetFilterKey) return list;
-  return list.filter((r) => budgetBucketKey(estimateBudget(r)) === budgetFilterKey);
-}
-
 function fmtManwon(amount) {
   const v = Math.round(Number(amount) || 0);
   if (v >= 10000) {
@@ -828,7 +789,7 @@ function fmtManwon(amount) {
 
 // 접수카드 한 칸: 구간과 그 구간을 어떻게 정했는지
 function budgetCardHtml(r) {
-  const b = estimateBudget(r);
+  const b = r.Budget || estimateBudget(r); // 목록 줄은 워커가 계산한 구간을 싣고 온다
   if (b.band >= 0) {
     const note = { manual: "직접입력", pyeong: "평당환산", inferred: "추정" }[b.kind];
     return `${escapeHtml(BUDGET_BANDS[b.band].label)}${note ? ` <small class="est-budget-note">${note}</small>` : ""}`;
@@ -913,11 +874,11 @@ function statBarRow(key, labelHtml, count, total, extraClass, titleAttr) {
       </div>`;
 }
 
-function renderBudgetStats(list) {
+function renderBudgetStats(stats) {
   const wrap = document.getElementById("estBudgetList");
   const sub = document.getElementById("estBudgetSub");
   if (!wrap) return;
-  const total = list.length;
+  const total = stats.total;
   if (!total) {
     budgetFilterKey = "";
     wrap.innerHTML =
@@ -925,19 +886,14 @@ function renderBudgetStats(list) {
     if (sub) sub.textContent = "가용 예산";
     return;
   }
-  const counts = new Map([
-    ...BUDGET_BANDS.map((b) => [b.key, 0]),
-    [BUDGET_UNDECIDED.key, 0],
-    [BUDGET_CHECK.key, 0],
-    [BUDGET_NONE.key, 0],
-  ]);
-  let manual = 0;
-  for (const r of list) {
-    const b = estimateBudget(r);
-    if (b.kind === "manual") manual += 1;
-    const key = budgetBucketKey(b);
-    counts.set(key, counts.get(key) + 1);
-  }
+  // 구간별 건수는 워커가 지금 조건(예산 막대 제외)으로 센 값이다
+  const counts = new Map(
+    [...BUDGET_BANDS, BUDGET_UNDECIDED, BUDGET_CHECK, BUDGET_NONE].map((b) => [
+      b.key,
+      Number(stats.budget?.[b.key]) || 0,
+    ]),
+  );
+  const manual = Number(stats.budgetManual) || 0;
   // 기간·상태를 바꿔 고른 구간이 비면 필터를 푼다(빈 목록만 남지 않게)
   if (budgetFilterKey && !counts.get(budgetFilterKey)) budgetFilterKey = "";
   const row = (key, label, extraClass, title) =>
@@ -1004,7 +960,8 @@ function renderBudgetStats(list) {
   wrap.querySelectorAll("[data-budget-key]").forEach((el) => {
     const toggle = () => {
       budgetFilterKey = budgetFilterKey === el.dataset.budgetKey ? "" : el.dataset.budgetKey;
-      render();
+      renderBudgetStats(stats);
+      reloadList({ pageOnly: true });
     };
     el.addEventListener("click", toggle);
     el.addEventListener("keydown", (e) => {
@@ -1016,31 +973,21 @@ function renderBudgetStats(list) {
   });
 }
 
-function renderChannelStats(list) {
+function renderChannelStats(stats) {
   const wrap = document.getElementById("estChannelList");
   const sub = document.getElementById("estChannelSub");
   if (!wrap) return;
-  const total = list.length;
+  const total = stats.total;
   if (!total) {
     wrap.innerHTML =
       '<div class="est-channel-empty">해당 조건의 접수가 없습니다</div>';
     if (sub) sub.textContent = "—";
     return;
   }
-  // 채널 키는 첫 유입(FirstSource) 기준이되, 네이버는 첫 진입 호스트로 갈라 센다
-  // (통합검색/블로그/플레이스가 한 덩어리면 어느 채널이 리드를 만드는지 안 보인다).
-  // 마케팅 슬러그 경유분은 매체 분류와 별개로 한 줄 더 세어 준다 — 슬러그를
-  // 뿌린 쪽의 성과를 매체 집계에 섞지 않고 따로 보기 위함.
-  const counts = new Map();
-  let slugCount = 0;
-  for (const r of list) {
-    const { key, label } = channelEntry(r);
-    const entry = counts.get(label) || { key, label, count: 0 };
-    entry.count += 1;
-    counts.set(label, entry);
-    if (isSlugLead(r)) slugCount += 1;
-  }
-  const items = [...counts.values()].sort((a, b) => b.count - a.count);
+  // 채널은 첫 유입(FirstSource) 기준이고 네이버는 첫 진입 호스트로 갈라 센다. 마케팅 슬러그
+  // 경유분은 매체 분류와 별개로 한 줄 더 센다. 세는 일은 워커가 한다(lib/estimate-list.js).
+  const items = stats.channels || [];
+  const slugCount = Number(stats.slug) || 0;
   // 막대 길이 = 전체 대비 비중. 비중이 1% 미만이어도 막대가 사라지지 않도록
   // 최소 길이를 준다(CSS min-width).
   const barRow = (key, labelHtml, count, extraClass, titleAttr) =>
@@ -1068,51 +1015,31 @@ function renderChannelStats(list) {
       .join("") + slugItem;
   if (sub) {
     const slugNote = slugCount ? ` · 슬러그 경유 ${fmtInt(slugCount)}건` : "";
-    sub.textContent = `현재 조건 ${fmtInt(total)}건 · ${items.length}개 채널${slugNote}`;
+    const cut = stats.truncated ? " · 최근 5,000건 기준" : "";
+    sub.textContent = `현재 조건 ${fmtInt(total)}건 · ${items.length}개 채널${slugNote}${cut}`;
   }
 }
 
-function filtered() {
-  const st = filterStatus.value;
-  const tab = sourceTabKey; // "" | "meta" | "homepage"
-  const q = filterSearch.value.trim().toLowerCase();
-  // 사용자 로컬(KST) 기준 정확한 일자 경계 — 일부 브라우저가
-  // "YYYY-MM-DDT00:00:00" 을 UTC 로 해석해 하루 어긋나던 문제 방지.
-  const toTsLocal = (ymd, end) => {
-    if (!ymd) return null;
-    const [y, m, d] = ymd.split("-").map(Number);
-    return new Date(
-      y,
-      m - 1,
-      d,
-      end ? 23 : 0,
-      end ? 59 : 0,
-      end ? 59 : 0,
-    ).getTime();
+// 지금 필터(상태·유입 탭·기간·검색)를 조회 인자로 만든다. 거르는 일은 워커가 한다
+// (lib/estimate-list.js matchEntries). 날짜는 고른 날 그대로 보내고 워커가 KST 하루 경계로 읽는다.
+function listParams(extra = {}) {
+  const p = new URLSearchParams();
+  const put = (k, v) => {
+    if (v) p.set(k, v);
   };
-  const fromTs = toTsLocal(filterFrom?.value, false);
-  const toTs = toTsLocal(filterTo?.value, true);
-  return records.filter((r) => {
-    if (st && r.Status !== st) return false;
-    // 탭 필터: Meta = Source==="meta", 홈페이지 = 그 외
-    if (tab === "meta") {
-      if ((r.Source || "").toLowerCase() !== "meta") return false;
-    } else if (tab === "homepage") {
-      if ((r.Source || "").toLowerCase() === "meta") return false;
-    }
-    if (fromTs || toTs) {
-      const t = Date.parse(r.SubmittedAt || "");
-      if (isNaN(t)) return false;
-      if (fromTs && t < fromTs) return false;
-      if (toTs && t > toTs) return false;
-    }
-    if (q) {
-      const hay =
-        `${r.Name} ${r.Phone} ${r.Address} ${r.Email} ${r.Campaign || ""} ${r.Referral || ""}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
-    return true;
-  });
+  put("status", filterStatus.value);
+  put("tab", sourceTabKey); // "" | "meta" | "homepage"
+  put("from", filterFrom?.value);
+  put("to", filterTo?.value);
+  put("q", filterSearch.value.trim());
+  for (const [k, v] of Object.entries(extra)) put(k, v);
+  return p;
+}
+
+// 조회 주소: view + 지금 조건 + 덧붙일 인자(빈 값은 넣지 않는다)
+function listUrl(view, extra = {}) {
+  const q = listParams(extra).toString();
+  return `/api/estimates?view=${view}${q ? `&${q}` : ""}`;
 }
 
 // 상담을 실제로 진행하는 지점. 고객이 접수 때 고른 희망 지점(Branch)과 다를 수
@@ -1229,154 +1156,50 @@ function statusOptions(current) {
     .join("");
 }
 
-// ===== CSV 다운로드 (UTF-8 BOM, 엑셀 호환) =====
-const SOURCE_LABELS_EXPORT = {
-  homepage: "홈페이지",
-  manual: "직접 등록",
-  instagram_official: "인스타 오피셜(오가닉)",
-  instagram_mkt: "인스타 마케팅(오가닉)",
-  viral_blog: "바이럴 블로그",
-  viral_insta: "바이럴 인스타",
-  viral_threads: "바이럴 스레드",
-  viral_page: "바이럴 페이지",
-  meta: "Meta 광고",
-  google: "Google",
-  naver: "Naver",
-  naver_gfa: "네이버 GFA",
-  youtube: "YouTube",
-  kakao: "Kakao",
-  referral: "Referral",
-  other: "기타",
-};
-// 긴 요청 내용도 엑셀에서 행이 길어지지 않게 줄바꿈은 « / »로 이어 한 줄로 넣는다(내용은 그대로).
-function csvEscape(v) {
-  const s = (v == null ? "" : String(v)).replace(/\s*[\r\n]+\s*/g, " / ").trim();
-  if (/[",]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
-  return s;
-}
-// 연락처는 접수 경로마다 하이픈 유무가 달라 엑셀이 숫자로 바꿔 버린다 → 000-0000-0000 으로 맞춘다.
-function exportPhone(value) {
-  let d = String(value || "").replace(/\D/g, "");
-  if (d.startsWith("82") && d.length >= 11) d = `0${d.slice(2)}`;
-  // 국내 번호(0으로 시작)만 맞춘다. 해외 번호·자릿수가 틀린 번호는 고객이 적은 그대로 둔다.
-  if (!d.startsWith("0")) return String(value || "");
-  if (d.length === 11) return `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7)}`;
-  if (d.length === 10 && d.startsWith("02")) return `${d.slice(0, 2)}-${d.slice(2, 6)}-${d.slice(6)}`;
-  if (d.length === 10) return `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`;
-  if (d.length === 9 && d.startsWith("02")) return `${d.slice(0, 2)}-${d.slice(2, 5)}-${d.slice(5)}`;
-  return String(value || "");
-}
-const EXPORT_AD_SOURCES = new Set(["meta", "instagram_ad", "facebook_ad", "naver_gfa"]);
-// 남기실 말씀: 워커가 Detail 앞에 붙인 '가용예산:' 줄은 뺀다. Meta 입력양식 접수는 자유 문장이 없고
-// 표준 항목 줄만 있으므로 비우고, 매핑되지 않은 질문은 뒤쪽 열로 따로 나간다.
-function exportMessage(r) {
-  if (r.MetaLeadId || r.MetaFieldData) return "";
-  return String(r.Detail || "")
-    .split(/\r?\n/)
-    .filter((line) => !/^\s*가용\s*예산\s*[:：]/.test(line))
-    .join("\n")
-    .trim();
-}
-function exportFilteredCsv() {
-  const list = budgetFiltered(filtered());
-  if (!list.length) {
-    adminUtil.toast?.("내보낼 접수 데이터가 없습니다", "error");
-    return;
-  }
-  // Meta 입력폼이 조정되면 새 질문이 그대로 열로 붙는다. 열 순서는 실제 응답 등장 순서.
-  const answerMaps = list.map(metaAnswerMap);
-  const formCols = [];
-  for (const map of answerMaps) {
-    for (const question of Object.keys(map)) {
-      if (!formCols.includes(question)) formCols.push(question);
-    }
-  }
-  // 열은 견적문의·랜딩 신청서 항목을 데이원 구글 시트 순서로 두고(2026-12-01 데이원 요청),
-  // 접수 때 받지 않는 값(지역·전화상담·내방상담)은 넣지 않는다. 운영 칸(상태·담당자·메모·캠페인)은 뒤에.
-  const headers = [
-    "접수일시",
-    "유입형태",
-    "이름",
-    "연락처",
-    "이메일",
-    "주소",
-    "평형",
-    "희망일정",
-    "가용예산",
-    "상담 희망 지점",
-    "남기실 말씀",
-    "상태",
-    "담당자",
-    "메모",
-    "캠페인",
-    ...formCols.map(formLabel),
-  ];
-  const rows = list.map((r, i) => {
-    const srcKey = (r.Source || "homepage").toLowerCase();
-    const inflow = EXPORT_AD_SOURCES.has(srcKey) ? "광고" : srcKey === "manual" ? "직접 등록" : "자연";
-    return [
-      fmtDateTime(r.SubmittedAt) || "",
-      inflow,
-      r.Name || "",
-      exportPhone(r.Phone),
-      r.Email || "",
-      [r.Address, r.AddressDetail].filter(Boolean).join(" "),
-      r.SpaceSize || "",
-      r.Schedule || "",
-      budgetTextOf(r),
-      r.Branch || "지점 무관",
-      exportMessage(r),
-      r.Status || "",
-      r.Assignee || "",
-      r.Memo || "",
-      r.Campaign || "",
-      ...formCols.map((question) => answerMaps[i][question] || ""),
-    ];
-  });
-  const csv = [headers, ...rows]
-    .map((row) => row.map(csvEscape).join(","))
-    .join("\r\n");
-  const bom = "﻿";
-  const blob = new Blob([bom + csv], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const fromTxt = filterFrom?.value || "all";
-  const toTxt = filterTo?.value || "all";
-  const fname = `dayone-estimates_${fromTxt}_to_${toTxt}.csv`;
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = fname;
-  document.body.appendChild(a);
-  a.click();
-  setTimeout(() => {
-    URL.revokeObjectURL(url);
-    a.remove();
-  }, 500);
-  adminUtil.toast?.(`${list.length}건 다운로드`, "success");
-}
-
-function customerKey(r) {
-  const phone = String(r.Phone || "").replace(/\D/g, "");
-  if (phone) return `p:${phone}`;
-  const email = String(r.Email || "")
-    .trim()
-    .toLowerCase();
-  if (email) return `e:${email}`;
-  return `n:${String(r.Name || "")
-    .trim()
-    .toLowerCase()}`;
-}
-
-function buildSessionMap(sourceRecords) {
-  const counts = {};
-  const map = {};
-  [...sourceRecords]
-    .sort((a, b) => new Date(a.SubmittedAt || 0) - new Date(b.SubmittedAt || 0))
-    .forEach((r) => {
-      const key = customerKey(r);
-      counts[key] = (counts[key] || 0) + 1;
-      map[r.id] = counts[key];
+// ===== 엑셀 다운로드 =====
+// CSV 는 워커가 지금 조건(예산 막대 포함)으로 만들어 보낸다(UTF-8 BOM, 엑셀 호환. lib/estimate-list.js
+// buildExportCsv). 같은 조건·같은 데이터로 다시 누르면 브라우저가 저장해 둔 파일을 다시 쓰고
+// 워커는 본문 없이 304 로만 답한다. 내려받는 동안 버튼을 잠가 두 번 받지 않는다.
+async function exportFilteredCsv() {
+  if (!btnExportCsv || btnExportCsv.disabled) return;
+  btnExportCsv.disabled = true;
+  try {
+    const tok = adminUtil.getToken();
+    const base = (window.ADMIN_API_BASE || "").replace(/\/$/, "");
+    const res = await fetch(`${base}${listUrl("export", { budget: budgetFilterKey })}`, {
+      credentials: "include",
+      headers: tok ? { authorization: `Bearer ${tok}` } : {},
     });
-  return map;
+    if (res.status === 401) {
+      adminUtil.clearToken();
+      location.href = "login?next=" + encodeURIComponent(location.pathname + location.search);
+      return;
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const count = Number(res.headers.get("x-export-count") || 0);
+    if (!count) {
+      adminUtil.toast?.("내보낼 접수 데이터가 없습니다", "error");
+      return;
+    }
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `dayone-estimates_${filterFrom?.value || "all"}_to_${filterTo?.value || "all"}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+      a.remove();
+    }, 500);
+    adminUtil.toast?.(`${count}건 다운로드`, "success");
+    if (res.headers.get("x-export-truncated") === "1") {
+      adminUtil.toast?.("최근 5,000건까지만 담았습니다. 기간을 좁혀 다시 받아 주세요", "warn");
+    }
+  } catch (e) {
+    adminUtil.toast?.("엑셀을 만들지 못했습니다: " + e.message, "error");
+  } finally {
+    btnExportCsv.disabled = false;
+  }
 }
 
 function sessionBadgeHtml(sessionNo) {
@@ -1449,16 +1272,24 @@ function estimateRowHtml(r, sessionNo) {
         </div>`;
 }
 
+// 목록 끝: 남은 건이 있으면 다음 페이지를 이어 받는 버튼
+function moreButtonHtml() {
+  const left = listState.total - rows.length;
+  if (!listState.nextCursor || left <= 0) return "";
+  return `
+    <div class="est-more">
+      <button type="button" class="btn btn-ghost" id="btnEstMore">더 보기</button>
+      <span>남은 ${fmtInt(left)}건</span>
+    </div>`;
+}
+
+// 지금까지 받은 줄을 날짜별로 묶어 그린다. 「N회접수」·예산 구간은 워커가 줄에 실어 보낸다.
 function render() {
-  const base = filtered();
-  renderChannelStats(base);
-  renderBudgetStats(base);
-  const list = budgetFiltered(base);
+  const list = rows;
   if (!list.length) {
     body.innerHTML = '<div class="empty-state">접수 내역이 없습니다.</div>';
     return;
   }
-  const sessionMap = buildSessionMap(records);
   const groups = [];
   for (const r of list) {
     const submittedDate = kstDateKey(r.SubmittedAt);
@@ -1477,14 +1308,16 @@ function render() {
     <section class="est-date-group">
       <div class="est-date-head">
         <strong>${escapeHtml(group.date)}</strong>
-        <span>${group.cards.length}건</span>
+        <span>${listState.days[group.date] ?? group.cards.length}건</span>
       </div>
       <div class="est-date-rows">${group.cards
-        .map((r) => estimateRowHtml(r, sessionMap[r.id] || 1))
+        .map((r) => estimateRowHtml(r, r.SessionNo || 1))
         .join("")}</div>
     </section>`,
       )
-      .join("");
+      .join("") +
+    moreButtonHtml();
+  body.querySelector("#btnEstMore")?.addEventListener("click", loadMore);
   // 줄 어디를 눌러도(줄 끝 '상세' 포함) 예전 카드처럼 접수 상세가 열린다
   body.querySelectorAll(".est-row").forEach((row) => {
     const id = row.dataset.id;
@@ -1711,7 +1544,7 @@ function customerEditFormHtml(r, opts = {}) {
 }
 
 function openCustomerEdit(id) {
-  const r = records.find((x) => x.id === id);
+  const r = detailCache[id];
   if (!r || !customerForm) return;
   const title = document.getElementById("customerModalTitle");
   if (title) title.textContent = `${r.Name || "이름 없음"} 고객정보 수정`;
@@ -1790,18 +1623,26 @@ async function doCreateCustomer() {
     }
     estimateAmount = hint.amount;
   }
-  // 같은 연락처로 이미 카드가 있으면 한 번 확인한다(같은 고객 카드가 둘로 갈라지지 않게)
+  // 같은 연락처로 이미 카드가 있으면 한 번 확인한다(같은 고객 카드가 둘로 갈라지지 않게).
+  // 목록 전체를 들고 있지 않으므로 워커에 그 번호 한 건만 묻는다.
+  btn.disabled = true;
   const digits = phone.replace(/\D/g, "");
-  const dup = records.find((x) => String(x.Phone || "").replace(/\D/g, "") === digits);
+  let dup = null;
+  try {
+    dup = (await adminUtil.api(`/api/estimates?view=dup&phone=${encodeURIComponent(digits)}`))?.match || null;
+  } catch {
+    /* 확인하지 못해도 등록은 막지 않는다 */
+  }
   if (
     dup &&
     !confirm(
       `같은 연락처로 접수된 고객이 있습니다.\n${dup.Name || "이름 없음"} · ${fmtDateTime(dup.SubmittedAt)}\n\n그래도 새 카드를 만들까요?`,
     )
-  )
+  ) {
+    btn.disabled = false;
     return;
+  }
   const at = val("#cSubmittedAt");
-  btn.disabled = true;
   try {
     const d = await adminUtil.api("/api/estimates/manual", {
       method: "POST",
@@ -1823,10 +1664,10 @@ async function doCreateCustomer() {
       },
     });
     adminUtil.cacheInvalidate("/api/estimates");
-    records.push({ ...d.record, ConceptFiles: [], FloorPlans: [] });
-    records.sort((a, b) => new Date(b.SubmittedAt || 0) - new Date(a.SubmittedAt || 0));
+    detailCache[d.id] = { ...d.record, ConceptFiles: [], FloorPlans: [] };
+    listMemo.clear();
     closeCustomerModal();
-    render();
+    await reloadList();
     openDetail(d.id);
     adminUtil.toast("고객 카드를 등록했습니다");
   } catch (e) {
@@ -1881,13 +1722,25 @@ function adSourceHtml(r) {
   return `<div class="nd-meta nd-adsource" style="margin-top:3px">${parts.join("")}</div>`;
 }
 
-async function openDetail(id) {
-  const r = records.find((x) => x.id === id);
-  if (!r) return;
+async function openDetail(id, { quiet = false } = {}) {
   selectedId = id;
   render();
+  // 상세는 줄을 열 때 그 한 건만 받는다. 받은 건은 저장할 때 같이 고쳐 두고 다시 쓴다.
+  let r = detailCache[id];
+  if (!r) {
+    try {
+      r = (await adminUtil.api(`/api/estimates/${encodeURIComponent(id)}`))?.estimate;
+    } catch (e) {
+      if (!quiet) adminUtil.toast("접수 상세를 불러오지 못했습니다: " + e.message, "error");
+      return;
+    }
+    // 이탈 팝업만 거친 작성중 건은 목록에 없는 건이라 열지 않는다
+    if (!r || r.Status === "작성중") return;
+    detailCache[id] = r;
+  }
+  if (selectedId !== id) return; // 받는 사이 다른 줄을 눌렀다
   const history = historyCache[id];
-  const sessionNo = history?.sessionNo || buildSessionMap(records)[id] || 1;
+  const sessionNo = history?.sessionNo || rows.find((x) => x.id === id)?.SessionNo || 1;
   if (modalTitle) modalTitle.textContent = `${r.Name || "이름 없음"} 접수 상세`;
   if (btnOpenCustomerEdit) {
     btnOpenCustomerEdit.onclick = () => openCustomerEdit(id);
@@ -2403,7 +2256,7 @@ async function saveContract(id) {
     adminUtil.toast("변경 후 총 계약금액을 입력하세요", "error");
     return;
   }
-  const record = records.find((item) => item.id === id) || {};
+  const record = detailCache[id] || {};
   const request = contractRequestState[id] || { key: contractRequestKey(), expectedVersion: Number(record.ContractVersion || 0) };
   contractRequestState[id] = request;
   btn.disabled = true;
@@ -2430,6 +2283,7 @@ async function saveContract(id) {
       record.ContractVersion = request.expectedVersion + 1;
     }
     record.ContractAmount = amount;
+    listMemo.clear(); // 계약이 상태를 바꿀 수 있다
     const chip = panel.querySelector(".est-contract-chip");
     if (chip) chip.textContent = record.Status === CONTRACT_STATUS ? `계약완료 · 현재 ${fmtInt(amount)}원` : `현재 ${fmtInt(amount)}원`;
     const current = panel.querySelector(".est-contract-current b");
@@ -2489,9 +2343,9 @@ async function doPatch(id) {
       json: payload,
     });
     adminUtil.cacheInvalidate("/api/estimates");
-    const r = records.find((x) => x.id === id);
-    Object.assign(r, d.updated);
-    render();
+    const r = detailCache[id];
+    mergeSaved(r, d.updated);
+    refreshRow(id);
     // 머리의 상태 뱃지와 예약 띠를 새 값으로 바꾼다. 예약을 고쳤으면 띠의
     // 날짜와 D-day 도 같이 따라가야 한다
     const row1 = detail.querySelector(".nd-row1");
@@ -2544,10 +2398,7 @@ async function doSaveCustomer(id) {
     budgetInput &&
     budgetInput.value.trim() !== (budgetInput.dataset.initial || "")
   ) {
-    const hint = budgetInputHint(
-      records.find((x) => x.id === id),
-      budgetInput.value,
-    );
+    const hint = budgetInputHint(detailCache[id], budgetInput.value);
     if (!hint.ok) {
       adminUtil.toast("가용 예산 금액을 읽지 못했습니다. 단위를 붙여 적어 주세요", "error");
       btn.disabled = false;
@@ -2562,9 +2413,8 @@ async function doSaveCustomer(id) {
       json: payload,
     });
     adminUtil.cacheInvalidate("/api/estimates");
-    const r = records.find((x) => x.id === id);
-    Object.assign(r, d.updated);
-    render();
+    mergeSaved(detailCache[id], d.updated);
+    refreshRow(id);
     closeCustomerModal();
     openDetail(id);
     adminUtil.toast("고객 정보 저장 완료");
@@ -2593,12 +2443,20 @@ async function doDelete(id, name) {
   try {
     await adminUtil.api(`/api/estimates/${id}`, { method: "DELETE" });
     adminUtil.cacheInvalidate("/api/estimates");
-    records = records.filter((x) => x.id !== id);
+    const gone = rows.find((x) => x.id === id);
+    if (gone) {
+      rows = rows.filter((x) => x !== gone);
+      listState.total = Math.max(0, listState.total - 1);
+      const day = kstDateKey(gone.SubmittedAt);
+      if (listState.days[day]) listState.days[day] -= 1;
+    }
+    delete detailCache[id];
     selectedId = null;
     closeCustomerModal();
     closeDetailModal();
     detail.innerHTML = "";
     render();
+    reloadStats();
     adminUtil.toast("삭제 완료");
   } catch (e) {
     adminUtil.toast("삭제 실패: " + e.message, "error");
@@ -2736,9 +2594,160 @@ async function deleteMemo(estimateId, memoId) {
   }
 }
 
+// -- 목록 불러오기 ---------------------------------------------
+// 통계와 첫 페이지를 함께 받고, 「더 보기」는 다음 페이지를 이어 붙인다. 필터가 바뀌어 새
+// 요청이 나가면 앞선 요청은 끊고 결과도 버린다(늦게 온 옛 응답이 새 목록을 덮지 않게).
+const PAGE_SIZE = 50;
+let listSeq = 0;
+let listAbort = null;
+// 조회 조건 → 그때 그린 목록·통계. 같은 조건을 다시 고르면 요청 없이 바로 그린다. 30초가 지났으면
+// 그린 뒤 한 번 확인하고(데이터가 그대로면 워커가 304 로 본문 없이 답한다), 저장·삭제가 있으면 비운다.
+const MEMO_FRESH_MS = 30000;
+const listMemo = new Map();
+let listVersion = null;
+
+function showList(state) {
+  rows = state.rows;
+  listState = state.listState;
+  lastStats = state.stats;
+  budgetFilterKey = state.budget;
+  listVersion = state.version;
+  if (lastStats) {
+    renderChannelStats(lastStats);
+    renderBudgetStats(lastStats);
+  }
+  render();
+}
+
+function rememberList(key) {
+  listMemo.delete(key);
+  listMemo.set(key, { at: Date.now(), version: listVersion, rows, listState, stats: lastStats, budget: budgetFilterKey });
+  if (listMemo.size > 30) listMemo.delete(listMemo.keys().next().value);
+}
+
+async function reloadList({ pageOnly = false } = {}) {
+  const seq = ++listSeq;
+  listAbort?.abort();
+  const key = listParams({ budget: budgetFilterKey }).toString();
+  const memo = listMemo.get(key);
+  if (memo) {
+    showList(memo);
+    if (Date.now() - memo.at < MEMO_FRESH_MS) return;
+  }
+  const ctl = new AbortController();
+  listAbort = ctl;
+  try {
+    // 처음 열 때·필터를 바꿀 때는 통계를 같은 응답에 싣는다. 예산 막대만 바꿀 때는 통계가 그대로라 빼고 받는다.
+    const withStats = !(pageOnly && lastStats);
+    const page = await adminUtil.api(
+      listUrl("page", { limit: PAGE_SIZE, with: withStats ? "stats" : "", budget: budgetFilterKey }),
+      { signal: ctl.signal },
+    );
+    if (seq !== listSeq) return;
+    if (memo && memo.version === page.version) {
+      memo.at = Date.now(); // 그린 그대로가 최신이다(「더 보기」로 받은 줄도 유지)
+      return;
+    }
+    // 고른 예산 구간이 이 조건에서 비면 워커가 풀고 돌려준다(예전 화면과 같은 규칙)
+    showList({
+      version: page.version,
+      rows: page.records || [],
+      listState: {
+        total: page.total || 0,
+        nextCursor: page.nextCursor || "",
+        days: page.days || {},
+        truncated: !!page.truncated,
+      },
+      stats: page.stats || lastStats,
+      budget: page.budget || "",
+    });
+    rememberList(key);
+  } catch (e) {
+    if (seq !== listSeq || memo) return;
+    body.innerHTML = `<div class="empty-state">로드 실패: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+async function loadMore() {
+  const btn = body.querySelector("#btnEstMore");
+  if (!listState.nextCursor || btn?.disabled) return;
+  if (btn) btn.disabled = true;
+  const seq = listSeq;
+  const key = listParams({ budget: budgetFilterKey }).toString();
+  try {
+    const page = await adminUtil.api(
+      listUrl("page", { limit: PAGE_SIZE, budget: budgetFilterKey, cursor: listState.nextCursor }),
+    );
+    if (seq !== listSeq) return;
+    rows = rows.concat(page.records || []);
+    listState = {
+      ...listState,
+      total: page.total ?? listState.total,
+      nextCursor: page.nextCursor || "",
+      days: { ...listState.days, ...(page.days || {}) },
+    };
+    render();
+    rememberList(key);
+  } catch (e) {
+    if (seq !== listSeq) return;
+    adminUtil.toast("목록을 더 불러오지 못했습니다: " + e.message, "error");
+    if (btn?.isConnected) btn.disabled = false;
+  }
+}
+
+async function reloadStats() {
+  listMemo.clear(); // 저장·삭제 뒤라 다른 조건의 메모도 옛 값이다
+  const seq = listSeq;
+  try {
+    const stats = await adminUtil.api(listUrl("stats"));
+    if (seq !== listSeq) return;
+    lastStats = stats;
+    renderChannelStats(stats);
+    renderBudgetStats(stats);
+  } catch {
+    /* 통계는 다음 조회 때 다시 받는다 */
+  }
+}
+
+// 저장 응답(D1 행)의 첨부 목록은 JSON 문자열이라 화면이 쓰는 배열을 덮지 않는다
+function mergeSaved(r, updated) {
+  if (!r || !updated) return;
+  const { ConceptFiles, FloorPlans, ...rest } = updated;
+  Object.assign(r, rest);
+}
+
+// 저장한 뒤 목록의 그 줄을 새 값으로 고치고 통계를 다시 받는다. 조건에서 빠지게 된 줄도
+// 다음 조회 전까지는 남겨 두어, 처리하던 줄이 눈앞에서 사라지지 않게 한다.
+const ROW_FIELDS = [
+  "Name",
+  "Phone",
+  "Email",
+  "Status",
+  "SpaceType",
+  "SpaceSize",
+  "Schedule",
+  "Branch",
+  "Referral",
+  "Campaign",
+  "ConsultAt",
+  "ConsultCancelledAt",
+  "ConsultBranch",
+];
+function refreshRow(id) {
+  const r = detailCache[id];
+  const row = rows.find((x) => x.id === id);
+  if (r && row) {
+    for (const f of ROW_FIELDS) row[f] = r[f];
+    const b = estimateBudget(r);
+    row.Budget = { band: b.band, kind: b.kind };
+  }
+  render();
+  reloadStats();
+}
+
 // -- init -----------------------------------------------------
 
-filterStatus.addEventListener("change", render);
+filterStatus.addEventListener("change", () => reloadList());
 if (sourceTabs) {
   sourceTabs.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-source-tab]");
@@ -2749,7 +2758,7 @@ if (sourceTabs) {
       b.classList.toggle("active", on);
       b.setAttribute("aria-pressed", on ? "true" : "false");
     });
-    render();
+    reloadList();
   });
 }
 if (periodSeg) {
@@ -2760,31 +2769,30 @@ if (periodSeg) {
     applyPeriod(period);
     setActivePeriod(period);
     togglePeriodPicker(period);
-    render();
+    reloadList();
   });
 }
-filterSearch.addEventListener("input", render);
+// 검색은 입력을 멈추고 0.3초 뒤에 한 번만 묻는다
+let searchTimer = 0;
+filterSearch.addEventListener("input", () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => reloadList(), 300);
+});
 // 날짜 입력은 '선택기간' 일 때만 노출되므로 여기서 세그 상태를 건드릴 일이 없다
-if (filterFrom) filterFrom.addEventListener("change", render);
-if (filterTo) filterTo.addEventListener("change", render);
+if (filterFrom) filterFrom.addEventListener("change", () => reloadList());
+if (filterTo) filterTo.addEventListener("change", () => reloadList());
 if (btnExportCsv) btnExportCsv.addEventListener("click", exportFilteredCsv);
 document.getElementById("btnCreateCustomer")?.addEventListener("click", openCustomerCreate);
 
 (async () => {
   await adminUtil.ensureAuth();
   adminUtil.pingApi();
-  try {
-    adminUtil.cacheInvalidate("/api/estimates");
-    const d = await adminUtil.api("/api/estimates");
-    records = d.records || [];
-    render();
-    // 상담 캘린더에서 estimates?id=rec... 로 넘어오면 그 건을 바로 펼친다.
-    // 목록만 열리면 상담 인력이 캘린더에서 본 고객을 다시 찾아야 한다.
-    const wantId = new URLSearchParams(location.search).get("id");
-    if (wantId && records.some((r) => r.id === wantId)) openDetail(wantId);
-  } catch (e) {
-    body.innerHTML = `<div class="empty-state">로드 실패: ${escapeHtml(e.message)}</div>`;
-  }
+  await reloadList();
+  // 상담 캘린더에서 estimates?id=rec... 로 넘어오면 그 건을 바로 펼친다.
+  // 목록만 열리면 상담 인력이 캘린더에서 본 고객을 다시 찾아야 한다. 첫 페이지에 없는
+  // 오래된 접수도 그 한 건을 받아 연다.
+  const wantId = new URLSearchParams(location.search).get("id");
+  if (wantId && /^rec[a-zA-Z0-9]{14}$/.test(wantId)) openDetail(wantId, { quiet: true });
   const logoutBtn = document.getElementById("btnLogout");
   if (logoutBtn) {
     logoutBtn.addEventListener("click", async (e) => {
@@ -2850,7 +2858,7 @@ smsTemplate?.addEventListener("change", () => {
 });
 
 async function openSmsModal(estimateId) {
-  const r = records.find((x) => x.id === estimateId);
+  const r = detailCache[estimateId];
   if (!r) return;
   smsForm.dataset.estimateId = estimateId;
   smsTo.value = r.Phone || "";

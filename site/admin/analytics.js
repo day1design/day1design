@@ -2791,7 +2791,10 @@ document.querySelectorAll(".seg-btn[data-range]").forEach((btn) => {
 async function loadSubmissionRecords() {
   try {
     await adminUtil.ensureAuth();
-    const d = await adminUtil.apiCached("/api/estimates", { ttl: 60_000 });
+    // 접수 통계는 접수 행의 다섯 항목(SubmittedAt·Status·Source·Campaign·Branch)만 읽는다.
+    // 전체 목록 대신 그 항목만 담은 가벼운 응답을 받는다(워커 lib/estimate-list.js estimateSlimRows).
+    // '전체' 기간·이전 기간 비교·월 예측이 모든 접수를 쓰므로 기간으로 줄이지 않는다.
+    const d = await adminUtil.apiCached("/api/estimates?view=slim", { ttl: 60_000 });
     submissionRecords = d.records || [];
     renderSubmissionStats(resolveRange(currentRangeKey));
   } catch (e) {
