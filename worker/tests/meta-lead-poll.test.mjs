@@ -15,6 +15,7 @@ import {
   handleMetaFormSchema,
   mapFieldData,
   matchStandardField,
+  normalizeBranchAnswer,
   normalizeLeadPayload,
   normalizeQuestionKey,
   serializeFormFields,
@@ -143,6 +144,42 @@ test("field_data 매핑 — 한글 질문 키를 표준 필드로, 미매핑은 
   assert.equal(mapped.area, "30~40평");
   assert.equal(mapped.scheduledDate, "2026년 9월");
   assert.deepEqual(mapped.extras, ["궁금한 점: 욕실만 따로 가능한가요"]);
+});
+
+// 2026-12-01 데이원 요청: Meta 리드의 '방문_상담_지점' 답이 지점 칸으로 가지 않아 강남점을 골라도
+// '지점 미지정'으로 보였다. 지점 질문을 표준 필드로 잡고, 답을 신청서 값(강남점·판교점·지점 무관)으로 맞춘다.
+test("방문 상담 지점 질문은 지점 칸으로 가고 답은 신청서 값으로 맞춘다", () => {
+  assert.equal(matchStandardField("방문_상담_지점"), "branch");
+  assert.equal(matchStandardField("상담_받으실_지점_위치"), "branch");
+  const mapped = mapFieldData([
+    { name: "full_name", values: ["임혜진"] },
+    { name: "phone_number", values: ["+821066246615"] },
+    { name: "방문_상담_지점", values: ["강남점"] },
+  ]);
+  assert.equal(mapped.branch, "강남점");
+  assert.deepEqual(mapped.extras, [], "지점 답이 Detail 원문 줄로 중복되지 않는다");
+  assert.deepEqual(
+    mapped.pairs.find((p) => p.q === "방문_상담_지점"),
+    { q: "방문_상담_지점", a: "강남점", f: "branch" },
+    "폼 응답 원문은 그대로 보관한다",
+  );
+  for (const [answer, branch] of [
+    ["강남점", "강남점"],
+    ["강남_쇼룸", "강남점"],
+    ["판교점", "판교점"],
+    ["분당/판교", "판교점"],
+    ["지점_무관", "지점 무관"],
+    ["상관없음", "지점 무관"],
+    ["강남, 판교 둘 다", "지점 무관"],
+    ["", ""],
+    ["잠실", "잠실"],
+  ]) {
+    assert.equal(normalizeBranchAnswer(answer), branch, answer);
+  }
+  assert.equal(
+    normalizeLeadPayload({ fieldData: [{ name: "방문_상담_지점", values: ["판교점"] }] }).branch,
+    "판교점",
+  );
 });
 
 // 실측(2026-07-25): 페이지의 ACTIVE 폼 2개는 표준 질문 key 가 서로 다르다.
@@ -279,6 +316,26 @@ test("[guard] 폴러 리드 저장 — MetaLeadId 기록 + 미매핑 질문 Deta
   assert.equal(created[0].Campaign, "브랜딩용");
   assert.match(created[0].Detail, /캠페인: 260710_잠재고객\(전환\/브랜딩\)/);
   assert.match(created[0].Detail, /궁금한 점: 욕실만 따로 가능한가요/);
+  assert.equal(created[0].Branch, "", "지점 질문이 없는 폼은 지점을 비워 둔다");
+});
+
+test("폴러 리드 저장 — 방문 상담 지점 답이 Branch 로 저장된다", async () => {
+  const created = [];
+  const tasks = [];
+  const res = await handleMetaLead(
+    pollerRequest({
+      ...POLLER_LEAD,
+      leadId: "1234567891",
+      fieldData: [...POLLER_LEAD.fieldData, { name: "방문_상담_지점", values: ["강남점"] }],
+    }),
+    { META_LEAD_SECRET: SECRET },
+    { waitUntil: (t) => tasks.push(t) },
+    fakeServices({ created }),
+  );
+  await Promise.allSettled(tasks);
+  assert.equal(res.status, 200);
+  assert.equal(created[0].Branch, "강남점");
+  assert.doesNotMatch(created[0].Detail, /방문_상담_지점/);
 });
 
 test("[guard] 같은 leadId 재전송은 중복으로 끝난다 — 재저장·재발송 0", async () => {

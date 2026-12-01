@@ -15,12 +15,14 @@ test("금액별 집계는 관리자 KPI 구간을 쓰고 고객카드 직접 입
   ]);
   assert.equal(r.total, 4);
   assert.equal(r.truncated, false);
-  assert.equal(band(r, "b5").n, 1);
-  assert.equal(band(r, "b5").meta, 1);
-  assert.equal(band(r, "b6").n, 1, "직접 입력 2억이 고객 문구(7천~1억)보다 먼저");
-  assert.equal(band(r, "b4").n, 1);
-  assert.equal(band(r, "b4").meta, 0);
+  // 구간 키: b1 7천만원 미만 · b2 7천만원~1억 · b3 1억~1억5천 · b4 1억5천~2억 · b5 2억 이상
+  assert.equal(band(r, "b3").n, 1);
+  assert.equal(band(r, "b3").meta, 1);
+  assert.equal(band(r, "b5").n, 1, "직접 입력 2억이 고객 문구(7천~1억)보다 먼저");
+  assert.equal(band(r, "b2").n, 1);
+  assert.equal(band(r, "b2").meta, 0);
   assert.equal(band(r, "none").n, 1, "작성 중 접수는 미기재");
+  assert.deepEqual(r.bands.filter((b) => b.high).map((b) => b.key), ["b3", "b4", "b5"], "1억원 이상 구간 표시");
   assert.equal(r.highBudget.n, 2);
   assert.equal(r.highBudget.shareOfClassified, 0.667);
   assert.equal(r.bands.reduce((a, b) => a + b.n, 0), r.total, "모든 접수가 한 칸에 들어간다");

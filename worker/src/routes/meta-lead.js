@@ -98,6 +98,9 @@ export const FIELD_RULES = [
     ],
   ],
   ["email", ["email", "이메일", "메일"]],
+  // 방문 상담 지점(강남점·판교점·지점 무관). 2026-12-01 전까지는 규칙이 없어 Meta 리드의 지점이
+  // 늘 비어 '지점 미지정'으로 보였다. 위치·주소 규칙보다 먼저 본다('상담 지점 위치' 같은 문구).
+  ["branch", ["지점", "쇼룸"]],
   [
     "location",
     ["city", "지역", "소재지", "주소", "위치", "현장", "거주지", "address"],
@@ -154,6 +157,19 @@ export function matchStandardField(rawKey) {
     tokens.some((t) => key.includes(t)),
   );
   return hit ? hit[0] : "";
+}
+
+// 지점 답을 견적문의 신청서와 같은 값(강남점·판교점·지점 무관)으로 맞춘다. 그 밖의 답은 원문 그대로.
+export function normalizeBranchAnswer(value) {
+  const v = String(value ?? "").trim();
+  if (!v) return "";
+  const t = v.replace(/[_\s]+/g, "");
+  const gangnam = /강남/.test(t);
+  const pangyo = /판교|분당/.test(t);
+  if (gangnam && !pangyo) return "강남점";
+  if (pangyo && !gangnam) return "판교점";
+  if (/무관|상관없|아무|어디든|둘다|모두|가까운/.test(t) || (gangnam && pangyo)) return "지점 무관";
+  return v.slice(0, 40);
 }
 
 // 반환값의 pairs 는 폼 응답 원문 전량이다: [{ q: 질문, a: 답변, f: 매핑된 표준필드|"" }].
@@ -213,6 +229,7 @@ export function normalizeLeadPayload(body = {}) {
     scheduledDate: pick(body.scheduledDate, mapped.scheduledDate),
     budget: pick(body.budget, mapped.budget),
     email: pick(body.email, mapped.email),
+    branch: normalizeBranchAnswer(pick(body.branch, mapped.branch)),
     platform: pick(body.platform),
     // Campaign 컬럼은 Make 시절부터 '광고명'이 들어와 있다(캠페인명 아님).
     // 폴링 전환으로 의미가 바뀌면 어드민 집계가 과거와 어긋나므로 광고명을 유지하고,
@@ -495,7 +512,7 @@ export async function handleMetaLead(
       AddressDetail: "",
       Schedule: scheduledDate,
       Referral: "Meta 광고",
-      Branch: "",
+      Branch: lead.branch || "",
       Detail: detail,
       PrivacyAgreed: true, // Meta Lead Ads 는 Facebook 이 동의 수집
       ConceptFiles: "[]",

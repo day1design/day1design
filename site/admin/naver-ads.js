@@ -440,7 +440,7 @@
       ? list
           .map((c) => {
             const thumb = c.thumb
-              ? `<img class="nads-thumb" src="${esc(c.thumb)}" alt="" width="40" height="40" loading="lazy" decoding="async" referrerpolicy="no-referrer">`
+              ? `<button type="button" class="nads-thumb-btn" data-peek="${esc(c.thumb)}" aria-label="소재 크게 보기" aria-expanded="false"><img class="nads-thumb" src="${esc(c.thumb)}" alt="" width="40" height="40" loading="lazy" decoding="async" referrerpolicy="no-referrer"></button>`
               : `<span class="nads-thumb" aria-hidden="true"></span>`;
             const kind =
               TEMPLATE_LABEL[c.template] || TYPE_LABEL[c.type] || "—";
@@ -580,14 +580,14 @@
     if (state.data) renderSa(state.data);
   });
 
-  // 썸네일 주소가 깨지면 빈 칸으로 바꾼다
+  // 썸네일 주소가 깨지면 빈 칸으로 바꾼다(크게 보기 버튼도 함께 없앤다)
   $("nadsCreatives").addEventListener(
     "error",
     (e) => {
       if (e.target.tagName !== "IMG") return;
       const box = document.createElement("span");
       box.className = "nads-thumb";
-      e.target.replaceWith(box);
+      (e.target.closest(".nads-thumb-btn") || e.target).replaceWith(box);
     },
     true,
   );

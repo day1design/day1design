@@ -468,7 +468,7 @@ function countRecordsInRange(records, start, end) {
 }
 
 function branchLabel(value) {
-  return String(value || "").trim() || "지점 미정";
+  return String(value || "").trim() || "지점 무관";
 }
 
 function sortEntriesDesc(map) {
@@ -1966,6 +1966,7 @@ function isEstimatePagePath(path) {
   const value = normalizedPathValue(path);
   return (
     value.includes("/pages/estimates") ||
+    value.startsWith("/lp/") ||
     value === "/estimates" ||
     value.startsWith("/estimates?") ||
     value.includes("estimate")
@@ -2034,7 +2035,7 @@ function renderOpsConversionFunnel() {
   const estimateSub = estimate.views
     ? `전체 PV 중 ${fmtConversionRate(estimate.views, traffic.pageviews)}`
     : currentTopPagesRows.length
-      ? "견적페이지 조회 없음"
+      ? "견적·랜딩 조회 없음"
       : "인기 페이지 데이터 없음";
   const submissionSub = estimate.views
     ? `견적조회 대비 ${fmtConversionRate(submissions, estimate.views)}`
@@ -2047,7 +2048,7 @@ function renderOpsConversionFunnel() {
       sub: `페이지뷰 ${fmtInt(traffic.pageviews)}`,
     },
     {
-      label: "견적페이지",
+      label: "견적·랜딩 페이지",
       value: estimate.views,
       unit: "뷰",
       sub: estimateSub,
@@ -2378,8 +2379,12 @@ function renderOpsCampaigns(campaigns, total) {
     .map(([name, count], index) => {
       const pct = total ? Math.round((count / total) * 100) : 0;
       const width = clampPercent((count / maxCount) * 100);
+      // 네이버 GFA 캠페인(gfa-conv 등)은 Naver 광고, 나머지는 Meta 광고 화면으로 보낸다.
+      const href = /^gfa|naver/i.test(name)
+        ? "naver-ads"
+        : `meta-ads?focus=${encodeURIComponent(name)}#ads`;
       return `
-        <div class="ops-campaign">
+        <a class="ops-campaign" href="${href}">
           <div class="ops-campaign-head">
             <span>${index + 1}</span>
             <strong>${adminUtil.escapeHtml(name)}</strong>
@@ -2389,7 +2394,7 @@ function renderOpsCampaigns(campaigns, total) {
             <i style="width:${width}%"></i>
           </div>
           <em>전체 접수 ${fmtInt(pct)}%</em>
-        </div>`;
+        </a>`;
     })
     .join("");
 }

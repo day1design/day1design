@@ -746,6 +746,168 @@ test("analytics summary falls back to latest D1 snapshot when Google is unavaila
   assert.equal(services.raw.length, 0);
 });
 
+test("analytics summary keeps the last GA4 snapshot when only Search Console answers", async () => {
+  const services = createServices();
+  services.snapshots.push({
+    id: "recGood",
+    fields: {
+      RangeKey: "custom",
+      StartDate: "2026-04-13",
+      EndDate: "2026-05-12",
+      Source: "google",
+      Payload: JSON.stringify({
+        ok: true,
+        configured: { ga4: true, gsc: true },
+        errors: [],
+        summary: { visitors: 7, pageviews: 9 },
+        topPages: [{ path: "/pages/estimates", views: 4 }],
+      }),
+      RawR2Key: "",
+      CreatedAt: "2026-05-12T00:00:00.000Z",
+    },
+  });
+  globalThis.fetch = async (url) => {
+    const href = String(url);
+    if (href === "https://oauth2.googleapis.com/token") {
+      return Response.json({ access_token: "access-token" });
+    }
+    if (href.includes("analyticsdata")) {
+      throw new Error("The operation was aborted due to timeout");
+    }
+    return Response.json({ rows: [{ keys: ["데이원디자인"], clicks: 3, impressions: 9, ctr: 0.3, position: 1 }] });
+  };
+
+  const res = await handleAnalytics(
+    new Request("https://api.example.test/api/analytics/summary?range=custom&start=2026-04-13&end=2026-05-12&refresh=1", {
+      headers: { cookie: await adminCookie() },
+    }),
+    {
+      JWT_SECRET,
+      GA4_PROPERTY_ID: "537274300",
+      GSC_SITE_URL: "sc-domain:day1design.co.kr",
+      GOOGLE_CLIENT_ID: "client",
+      GOOGLE_CLIENT_SECRET: "secret",
+      GA4_REFRESH_TOKEN: "refresh",
+      GSC_REFRESH_TOKEN: "refresh",
+    },
+    {},
+    services,
+  );
+  const body = await res.json();
+
+  assert.equal(res.status, 200);
+  assert.equal(body.stale, true);
+  assert.equal(body.summary.visitors, 7);
+  assert.equal(body.topPages.length, 1);
+  assert.equal(services.snapshots.length, 1, "GA4 가 실패한 회차는 저장하지 않는다");
+  assert.ok(body.errors.some((e) => e.source === "ga4"));
+});
+
+test("analytics summary skips an older stored snapshot that has no GA4 values", async () => {
+  const services = createServices();
+  const fields = (id, payload, createdAt) => ({
+    id,
+    fields: {
+      RangeKey: "custom",
+      StartDate: "2026-04-13",
+      EndDate: "2026-05-12",
+      Source: "google",
+      Payload: JSON.stringify(payload),
+      RawR2Key: "",
+      CreatedAt: createdAt,
+    },
+  });
+  // 목록은 최신순: 맨 앞이 GA4 타임아웃 회차, 그다음이 정상 회차다.
+  services.snapshots.push(
+    fields(
+      "recPartial",
+      { ok: true, configured: { ga4: true, gsc: true }, errors: [{ source: "ga4", code: "timeout" }], summary: { touches: 5 } },
+      "2026-05-12T06:00:00.000Z",
+    ),
+    fields(
+      "recGood",
+      { ok: true, configured: { ga4: true, gsc: true }, errors: [], summary: { visitors: 11, pageviews: 20 } },
+      "2026-05-12T00:00:00.000Z",
+    ),
+  );
+  globalThis.fetch = async () => new Response("fail", { status: 500 });
+
+  const res = await handleAnalytics(
+    new Request("https://api.example.test/api/analytics/summary?range=custom&start=2026-04-13&end=2026-05-12", {
+      headers: { cookie: await adminCookie() },
+    }),
+    {
+      JWT_SECRET,
+      GA4_PROPERTY_ID: "537274300",
+      GOOGLE_CLIENT_ID: "client",
+      GOOGLE_CLIENT_SECRET: "secret",
+      GA4_REFRESH_TOKEN: "refresh",
+    },
+    {},
+    services,
+  );
+  const body = await res.json();
+
+  assert.equal(res.status, 200);
+  assert.equal(body.summary.visitors, 11);
+  assert.equal(body.persisted.id, "recGood");
+});
+
+test("analytics summary does not call Google again for 10 minutes after a GA4 failure", async () => {
+  const store = new Map();
+  globalThis.caches = {
+    default: {
+      async match(req) {
+        const hit = store.get(req.url);
+        return hit ? new Response(hit) : undefined;
+      },
+      async put(req, res) {
+        store.set(req.url, await res.text());
+      },
+    },
+  };
+  try {
+    const services = createServices();
+    let googleCalls = 0;
+    globalThis.fetch = async (url) => {
+      const href = String(url);
+      if (href.includes("googleapis.com")) googleCalls += 1;
+      if (href === "https://oauth2.googleapis.com/token") {
+        return Response.json({ access_token: "access-token" });
+      }
+      throw new Error("The operation was aborted due to timeout");
+    };
+    const env = {
+      JWT_SECRET,
+      GA4_PROPERTY_ID: "537274300",
+      GOOGLE_CLIENT_ID: "client",
+      GOOGLE_CLIENT_SECRET: "secret",
+      GA4_REFRESH_TOKEN: "refresh",
+    };
+    const ask = async (refresh = "") =>
+      handleAnalytics(
+        new Request(`https://api.example.test/api/analytics/summary?range=custom&start=2026-04-13&end=2026-05-12${refresh}`, {
+          headers: { cookie: await adminCookie() },
+        }),
+        env,
+        {},
+        services,
+      );
+
+    assert.equal((await ask()).status, 200);
+    const afterFirst = googleCalls;
+    assert.ok(afterFirst > 0, "첫 요청은 구글을 부른다");
+    assert.equal((await ask()).status, 200);
+    assert.equal((await ask()).status, 200);
+    assert.equal(googleCalls, afterFirst, "실패 직후 같은 기간 요청은 구글을 다시 부르지 않는다");
+    await ask("&refresh=1");
+    assert.ok(googleCalls > afterFirst, "수동 새로고침은 한 번 다시 묻는다");
+    assert.equal(services.snapshots.length, 0, "실패 회차는 저장하지 않는다");
+  } finally {
+    delete globalThis.caches;
+  }
+});
+
 test("analytics visit stores IP-derived location in D1 and R2 archive", async () => {
   const db = createVisitorDb();
   const services = createServices();

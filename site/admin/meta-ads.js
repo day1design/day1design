@@ -240,7 +240,7 @@
       ["#facc15", "#fde68a"],
     ];
     const [c1, c2] = colors[seed % colors.length];
-    return `<div class="mads-thumb mads-thumb-icon" style="background:linear-gradient(135deg,${c1},${c2})">${icon}</div>`;
+    return `<span class="mads-thumb mads-thumb-icon" style="background:linear-gradient(135deg,${c1},${c2})">${icon}</span>`;
   }
 
   // 썸네일 자리 — 처음엔 폴백 아이콘을 그리고, loadThumbs 가 R2 공개 URL 을
@@ -249,9 +249,47 @@
   // 그렇다고 인증이 필요한 워커 URL 을 src 로 쓸 수도 없다 — <img> 는 Authorization
   // 헤더를 못 보내서 이미지 요청만 401 이 된다. 그래서 URL 은 인증되는 fetch 로 받고
   // 이미지는 R2 공개 버킷에서 읽는다.
+  //
+  // 썸네일을 누르거나 마우스를 올리면 큰 이미지를 띄운다(thumb-peek.js, data-peek).
+  // 큰 이미지는 작은 썸네일 뒤에 따로 받는다(size=lg). 받기 전에는 작은 이미지를 띄운다
   function thumbCell(ad) {
     const cid = ad.creativeId || "";
-    return `<span class="mads-thumb-slot" data-creative="${adminUtil.escapeHtml(cid)}">${thumbIcon(ad)}</span>`;
+    return `<button type="button" class="mads-thumb-slot" data-creative="${adminUtil.escapeHtml(cid)}" aria-label="소재 크게 보기" aria-expanded="false">${thumbIcon(ad)}</button>`;
+  }
+
+  // 받은 주소는 기억한다. 정렬·기간을 바꿔 표를 다시 그릴 때 같은 소재를 다시 묻지 않는다
+  const thumbSmall = new Map();
+  const thumbLarge = new Map();
+
+  function applyThumbs() {
+    document
+      .querySelectorAll(".mads-thumb-slot[data-creative]")
+      .forEach((slot) => {
+        const cid = slot.dataset.creative;
+        const small = thumbSmall.get(cid);
+        if (small && !slot.querySelector("img")) {
+          slot.innerHTML = `<img src="${adminUtil.escapeHtml(small)}" alt="" class="mads-thumb" loading="lazy" />`;
+        }
+        const peek = thumbLarge.get(cid) || small;
+        if (peek) slot.dataset.peek = peek;
+      });
+  }
+
+  async function fetchThumbs(ids, cache, size) {
+    const missing = ids.filter((id) => !cache.has(id));
+    if (!missing.length) return;
+    try {
+      const d = await adminUtil.api(
+        `/api/meta-ads/thumbs?${size ? `size=${size}&` : ""}ids=${encodeURIComponent(missing.join(","))}`,
+      );
+      // 받지 못한 소재(null)도 기억한다. 한 번에 받는 수를 넘겨 미뤄진 것(pending)만 다음에 다시 그릴 때 묻는다
+      const pending = new Set((d && d.pending) || []);
+      for (const [id, url] of Object.entries((d && d.urls) || {})) {
+        if (url || !pending.has(id)) cache.set(id, url || "");
+      }
+    } catch {
+      // 실패해도 폴백 아이콘이 이미 자리를 지키고 있다
+    }
   }
 
   async function loadThumbs(rows) {
@@ -259,21 +297,11 @@
       ...new Set((rows || []).map((r) => r.creativeId).filter(Boolean)),
     ];
     if (!ids.length) return;
-    try {
-      const d = await adminUtil.api(
-        `/api/meta-ads/thumbs?ids=${encodeURIComponent(ids.join(","))}`,
-      );
-      const urls = (d && d.urls) || {};
-      document
-        .querySelectorAll(".mads-thumb-slot[data-creative]")
-        .forEach((slot) => {
-          const url = urls[slot.dataset.creative];
-          if (!url) return;
-          slot.innerHTML = `<img src="${adminUtil.escapeHtml(url)}" alt="" class="mads-thumb" loading="lazy" />`;
-        });
-    } catch {
-      // 실패해도 폴백 아이콘이 이미 자리를 지키고 있다
-    }
+    applyThumbs();
+    await fetchThumbs(ids, thumbSmall);
+    applyThumbs();
+    await fetchThumbs(ids, thumbLarge, "lg");
+    applyThumbs();
   }
 
   // ─── 영상 유지율 ────────────────────────────────
@@ -376,7 +404,7 @@
         const weakButConverting =
           hook !== null && hook < HOOK_WARN && ad.leads > 0;
         return `
-        <div class="mads-vid-card">
+        <div class="mads-vid-card" data-ad="${adminUtil.escapeHtml(ad.adId || "")}">
           <div class="mads-vid-head">
             <div class="mads-vid-name">${adminUtil.escapeHtml(ad.adName || "이름 없음")}</div>
             <div class="mads-vid-meta">${v.lengthSec ? `영상 ${v.lengthSec.toFixed(1)}초 · ` : ""}지출 ${fmtUsd(ad.spend)} · 노출 ${fmtCompact(ad.impressions)} · 리드 ${fmtInt(ad.leads)}건</div>
@@ -406,7 +434,167 @@
         </div>`;
       })
       .join("");
+    // 막대를 먼저 그리고, 초 단위 곡선이 오면 그 소재만 꺾은선으로 바꾼다. 곡선이 없으면 막대가 남는다
+    loadVideoCurves(vids, overviewSeq);
   }
+
+  // ─── 초 단위 시청 유지 꺾은선 ─────────────────────
+  // Meta 곡선은 22칸이다. 0~14번은 0~14초, 15~17번은 15~20·20~25·25~30초,
+  // 18~20번은 30~40·40~50·50~60초, 21번은 60초 이상 구간이다. 가로축은 실제 초로 둔다
+  const CURVE_RANGES = [
+    [15, 20],
+    [20, 25],
+    [25, 30],
+    [30, 40],
+    [40, 50],
+    [50, 60],
+    [60, null],
+  ];
+  const curveSec = (i) => (i < 15 ? i : CURVE_RANGES[i - 15][0]);
+  const clock = (s) =>
+    `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+  function curveLabel(i) {
+    if (i < 15) return clock(i);
+    const [from, to] = CURVE_RANGES[i - 15];
+    return to ? `${clock(from)}~${clock(to)}` : `${clock(from)} 이상`;
+  }
+  // 영상 길이 뒤 구간은 그리지 않는다. 길이를 모르면 값이 남아 있는 마지막 칸까지 그린다
+  function curvePoints(curve, lengthSec) {
+    let last = Math.min(curve.length, 22) - 1;
+    if (lengthSec > 0) {
+      while (last > 0 && curveSec(last) > lengthSec) last--;
+    } else {
+      while (last > 1 && !(curve[last] > 0)) last--;
+    }
+    return curve
+      .slice(0, last + 1)
+      .map((v, i) => ({ i, sec: curveSec(i), v: Number(v) || 0 }));
+  }
+
+  const curveByAd = new Map();
+  const curveCache = new Map();
+
+  function curveChart(points) {
+    const end = points[points.length - 1].sec || 1;
+    const x = (s) => ((s / end) * 100).toFixed(2);
+    const line = points
+      .map((p, k) => `${k ? "L" : "M"}${x(p.sec)},${100 - p.v}`)
+      .join("");
+    const step = end > 30 ? 10 : 5;
+    const ticks = [];
+    for (let s = 0; s <= end; s += step) ticks.push(s);
+    return `
+      <div class="mads-curve" tabindex="0" aria-label="초 단위 시청 유지 그래프. 좌우 화살표로 시점을 옮깁니다">
+        <div class="mads-curve-tip is-hint">선을 누르면 그 시점의 시청 비율이 보입니다</div>
+        <div class="mads-curve-y" aria-hidden="true"><span>100%</span><span>50%</span><span>0%</span></div>
+        <div class="mads-curve-plot">
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            <path class="mads-curve-grid" d="M0,0H100M0,25H100M0,50H100M0,75H100M0,100H100" />
+            <path class="mads-curve-area" d="${line}L${x(end)},100L0,100Z" />
+            <path class="mads-curve-line" d="${line}" />
+          </svg>
+          ${points
+            .map(
+              (p) =>
+                `<span class="mads-curve-dot" style="left:${x(p.sec)}%;top:${100 - p.v}%"></span>`,
+            )
+            .join("")}
+          <span class="mads-curve-guide" hidden></span>
+        </div>
+        <div class="mads-curve-x" aria-hidden="true">${ticks
+          .map((s) => `<span style="left:${x(s)}%">${clock(s)}</span>`)
+          .join("")}</div>
+      </div>`;
+  }
+
+  function showCurvePoint(curveEl, k) {
+    const card = curveEl.closest("[data-ad]");
+    const points = curveByAd.get(card?.dataset.ad);
+    if (!points?.[k]) return;
+    const p = points[k];
+    const left = (p.sec / (points[points.length - 1].sec || 1)) * 100;
+    curveEl.dataset.k = k;
+    const guide = curveEl.querySelector(".mads-curve-guide");
+    guide.hidden = false;
+    guide.style.left = `${left}%`;
+    const tip = curveEl.querySelector(".mads-curve-tip");
+    tip.classList.remove("is-hint");
+    tip.classList.toggle("is-start", left < 12);
+    tip.classList.toggle("is-end", left > 88);
+    tip.style.left = `${left}%`;
+    tip.innerHTML = `<b>${p.v}%</b> · ${curveLabel(p.i)}`;
+    curveEl
+      .querySelectorAll(".mads-curve-dot")
+      .forEach((d, i) => d.classList.toggle("is-on", i === k));
+  }
+
+  function pickCurvePoint(e) {
+    const plot = e.target.closest?.(".mads-curve-plot");
+    if (!plot) return;
+    const curveEl = plot.closest(".mads-curve");
+    const points = curveByAd.get(curveEl.closest("[data-ad]")?.dataset.ad);
+    if (!points) return;
+    const r = plot.getBoundingClientRect();
+    const sec =
+      ((e.clientX - r.left) / Math.max(1, r.width)) *
+      points[points.length - 1].sec;
+    let best = 0;
+    points.forEach((p, i) => {
+      if (Math.abs(p.sec - sec) < Math.abs(points[best].sec - sec)) best = i;
+    });
+    if (String(best) !== curveEl.dataset.k) showCurvePoint(curveEl, best);
+  }
+
+  async function loadVideoCurves(vids, seq) {
+    const ids = [...new Set(vids.map((v) => v.adId).filter(Boolean))].slice(
+      0,
+      25,
+    );
+    if (!ids.length) return;
+    const path = `/api/meta-ads/video-curves?${buildQuery(currentRangeKey)}&ids=${ids.join(",")}`;
+    let d = curveCache.get(path);
+    if (!d) {
+      try {
+        d = await adminUtil.api(path);
+      } catch {
+        return; // 받지 못하면 막대를 그대로 둔다
+      }
+      if (d && !d.unavailable) curveCache.set(path, d);
+    }
+    if (seq !== overviewSeq) return;
+    const list = $("madsVideoList");
+    for (const ad of vids) {
+      const curve = d?.curves?.[ad.adId];
+      const points = Array.isArray(curve)
+        ? curvePoints(curve, Number(ad.video?.lengthSec) || 0)
+        : [];
+      if (points.length < 2) continue;
+      const card = list?.querySelector(
+        `.mads-vid-card[data-ad="${CSS.escape(ad.adId)}"]`,
+      );
+      const bars = card?.querySelector(".mads-vid-bars");
+      if (!bars) continue;
+      curveByAd.set(ad.adId, points);
+      bars.outerHTML = curveChart(points);
+    }
+  }
+
+  // 마우스는 움직이는 대로, 터치는 누른 곳(또는 손가락을 옆으로 끄는 곳)의 가장 가까운 점을 보여 준다
+  $("madsVideoList")?.addEventListener("pointermove", pickCurvePoint);
+  $("madsVideoList")?.addEventListener("click", pickCurvePoint);
+  $("madsVideoList")?.addEventListener("keydown", (e) => {
+    const curveEl = e.target.closest?.(".mads-curve");
+    if (!curveEl || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
+    const points = curveByAd.get(curveEl.closest("[data-ad]")?.dataset.ad);
+    if (!points) return;
+    e.preventDefault();
+    const now = curveEl.dataset.k === undefined ? -1 : Number(curveEl.dataset.k);
+    const next = Math.min(
+      points.length - 1,
+      Math.max(0, now + (e.key === "ArrowRight" ? 1 : -1)),
+    );
+    showCurvePoint(curveEl, next);
+  });
 
   function renderAds(rows) {
     const tbody = $("madsAdsBody");
@@ -422,7 +610,7 @@
         const grade = efficiencyGrade(ad, rows);
         const isVideo = /video/i.test(ad.creativeType || "");
         return `
-        <tr>
+        <tr data-ad="${adminUtil.escapeHtml(ad.adId || "")}">
           <td class="num">${i + 1}</td>
           <td>
             <div class="mads-ad-cell">
@@ -1466,6 +1654,55 @@
     });
   });
 
+  // ─── 유입통계에서 넘어왔을 때 (meta-ads?focus=<광고 이름 또는 랜딩 이름>#ads) ───
+  // 데이터를 다 그린 뒤 광고별 효율로 옮기고, 맞는 광고 행을 잠시 강조한다. 맞는 행이 없으면 옮기기만 한다.
+  // 랜딩 이름은 랜딩 utm_campaign 값(lp-all·lp-gn·lp-bd)이다. 광고의 링크 주소(/lp/all 등)로 찾는다
+  const LANDING_PATHS = { all: "all", gn: "gangnam", bd: "bundang" };
+  function focusMatcher(raw) {
+    const focus = String(raw || "").trim();
+    if (!focus) return null;
+    const lp = /^lp-([a-z0-9-]+)$/i.exec(focus);
+    if (lp) {
+      const key = lp[1].toLowerCase();
+      const path = new RegExp(`/lp/${LANDING_PATHS[key] || key}(?:[/?#]|$)`, "i");
+      const tag = new RegExp(`[?&]utm_campaign=${focus}(?:&|$)`, "i");
+      return (ad) => path.test(ad.linkUrl || "") || tag.test(ad.linkUrl || "");
+    }
+    const name = focus.replace(/\s+/g, " ");
+    return (ad) => String(ad.adName || "").trim().replace(/\s+/g, " ") === name;
+  }
+
+  function focusFromUrl() {
+    const section = $("ads");
+    if (location.hash !== "#ads" || !section) return;
+    const match = focusMatcher(
+      new URLSearchParams(location.search).get("focus"),
+    );
+    const body = $("madsAdsBody");
+    const rows = match
+      ? (lastOverview?.ads?.ads || [])
+          .filter(match)
+          .map((ad) =>
+            body?.querySelector(`tr[data-ad="${CSS.escape(ad.adId || "")}"]`),
+          )
+          .filter(Boolean)
+      : [];
+    const behavior = matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "auto"
+      : "smooth";
+    // 맞는 행이 구역 첫 화면 아래에 있으면 그 행을 화면 가운데로 옮긴다
+    const first = rows[0];
+    const below =
+      first &&
+      first.getBoundingClientRect().bottom -
+        section.getBoundingClientRect().top +
+        80 >
+        window.innerHeight;
+    if (below) first.scrollIntoView({ behavior, block: "center" });
+    else section.scrollIntoView({ behavior, block: "start" });
+    rows.forEach((tr) => tr.classList.add("is-focus"));
+  }
+
   // ─── 첫 로드 ───────────────────────────────────────
-  loadAll("today");
+  loadAll("today").then(focusFromUrl);
 })();

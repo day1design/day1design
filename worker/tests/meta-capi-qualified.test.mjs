@@ -88,7 +88,7 @@ test("1억원 이상이면 QualifiedLead 한 건을 해시된 매칭 정보와 �
   assert.equal(event.action_source, "website");
   assert.equal(event.custom_data.value, 150000000);
   assert.equal(event.custom_data.currency, "KRW");
-  assert.equal(event.custom_data.budget_band, "1억5천 이상");
+  assert.equal(event.custom_data.budget_band, "1억5천~2억");
   assert.equal(event.custom_data.lead_source, "homepage");
   for (const key of ["em", "ph", "fn", "external_id"]) {
     assert.match(event.user_data[key][0], /^[0-9a-f]{64}$/);

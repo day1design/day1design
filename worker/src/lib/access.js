@@ -127,6 +127,11 @@ export function classifyAccess(request, opts = {}) {
     return { role: "admin", method, path };
   }
 
+  // 문자발송 「자동 발송 문구」(접수확인 3종 읽기 전용). 라우트는 index.js 의 /api/sms 분기, 인증은 sms.js
+  if (path === "/api/sms/auto-templates") {
+    return { role: "admin", method, path };
+  }
+
   if (path.startsWith("/api/meta-ads")) {
     return { role: "admin", method, path };
   }

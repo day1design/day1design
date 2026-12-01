@@ -32,7 +32,8 @@
     <link rel="stylesheet" href="https://day1design.co.kr/css/fonts.css" />
     <link rel="stylesheet" href="https://day1design.co.kr/css/reset.css" />
     <link rel="stylesheet" href="admin.css?v=20260903-branch" />
-    <link rel="stylesheet" href="meta-ads.css?v=20261117-leadweekly" />
+    <link rel="stylesheet" href="meta-ads.css?v=20261201-ads" />
+    <link rel="stylesheet" href="thumb-peek.css?v=20261201-ads" />
     <script>
       window.ADMIN_PAGE = { title: "Meta 광고", nav: "meta-ads" };
     </script>
@@ -164,7 +165,7 @@
         </section>
 
         <!-- 4. 광고별 효율 (Ad Level) -->
-        <section class="mads-section">
+        <section class="mads-section" id="ads">
           <div class="mads-section-head">
             <div class="mads-section-title">🎯 광고별 효율 (Ad Level)</div>
             <div class="mads-section-toolbar">
@@ -226,8 +227,8 @@
           <div class="mads-section-head">
             <div class="mads-section-title">🎬 영상 소재 유지율</div>
             <div class="mads-section-sub">
-              재생한 사람이 어느 구간에서 떠나는지. 막대가 좁아지는 구간이 이탈
-              구간입니다.
+              재생한 사람 중 몇 %가 그 시점까지 보고 있었는지 보여 줍니다. 선이
+              가파르게 내려가는 구간이 이탈 구간입니다.
             </div>
           </div>
           <div class="panel">
@@ -238,6 +239,12 @@
             <details class="mads-vid-guide">
               <summary>각 단계가 세는 것</summary>
               <dl>
+                <dt>시청 유지 그래프</dt>
+                <dd>
+                  재생한 사람 중 그 시점까지 보고 있던 비율입니다. 15초까지는
+                  1초 단위이고, 그 뒤는 5초·10초 구간으로 묶여 있습니다. 시점별
+                  기록이 없는 소재는 아래 구간 막대로 보여 줍니다.
+                </dd>
                 <dt>재생</dt>
                 <dd>
                   화면에 들어와 영상이 <b>돌기 시작한</b> 횟수입니다. Meta 는
@@ -269,7 +276,8 @@
               </dl>
               <p>
                 재생은 노출 대비 비율이고, 25%~완주는
-                <b>재생 대비</b> 비율입니다. 막대도 재생을 기준으로 그립니다.
+                <b>재생 대비</b> 비율입니다. 그래프와 막대 모두 재생을 기준으로
+                그립니다.
               </p>
             </details>
           </div>
@@ -647,6 +655,7 @@
     ></script>
     <script defer src="config.js?v=20260520-heatmap"></script>
     <script defer src="admin.js?v=20260911-emblem"></script>
-    <script defer src="meta-ads.js?v=20261130-norefetch"></script>
+    <script defer src="thumb-peek.js?v=20261201-ads"></script>
+    <script defer src="meta-ads.js?v=20261201-ads"></script>
   </body>
 </html>

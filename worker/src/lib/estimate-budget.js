@@ -12,15 +12,15 @@
 // 문구표로 두 벌을 함께 돌려 어긋나면 실패하고, 버전이 오르면 KPI 배치가 옛 규칙으로
 // 분류한 접수를 스스로 다시 분류한다(admin-kpi-refresh.js refreshStaleBudgetRows).
 
-export const BUDGET_RULE_VERSION = 2;
+export const BUDGET_RULE_VERSION = 3;
 
+// 구간은 견적문의·랜딩 신청서의 가용예산 선택지와 같다(2026-12-01 데이원 요청으로 6구간에서 바꿈).
 export const BUDGET_BANDS = Object.freeze([
-  { max: 3000, label: "3천만원 미만", key: "b1" },
-  { max: 5000, label: "3~5천만원", key: "b2" },
-  { max: 7000, label: "5~7천만원", key: "b3" },
-  { max: 10000, label: "7천~1억", key: "b4" },
-  { max: 15000, label: "1억~1억5천", key: "b5" },
-  { max: Infinity, label: "1억5천 이상", key: "b6" },
+  { max: 7000, label: "7천만원 미만", key: "b1" },
+  { max: 10000, label: "7천만원~1억", key: "b2" },
+  { max: 15000, label: "1억~1억5천", key: "b3" },
+  { max: 20000, label: "1억5천~2억", key: "b4" },
+  { max: Infinity, label: "2억 이상", key: "b5" },
 ]);
 
 const HANGUL_DIGIT = {
@@ -75,7 +75,7 @@ function rowAreaPyeong(row) {
 function normalizeText(raw) {
   let t = String(raw || "")
     .normalize("NFC")
-    .replace(/[,\s]/g, "")
+    .replace(/[,\s_]/g, "") // Meta 입력양식 답은 띄어쓰기 대신 밑줄('7천만원_미만')
     .replace(/[∼〜～]/g, "~");
   for (const [k, v] of Object.entries(HANGUL_DIGIT)) {
     for (const unit of ["억", "천", "백"]) t = t.split(k + unit).join(v + unit);
@@ -213,12 +213,14 @@ function perPyeong(t, area) {
 /**
  * 고객이 적은 예산 문구 하나를 읽는다.
  * kind: amount(적은 금액) · pyeong(평당×면적) · inferred(숫자만 적어 단위 추정)
- *       · unclear(금액은 적었으나 읽지 못함) · none(금액 표시 없음)
+ *       · unclear(금액은 적었으나 읽지 못함) · undecided('상담 후 결정') · none(금액 표시 없음)
  */
 export function readBudget(raw, { area = null } = {}) {
   const t = normalizeText(raw);
   const none = { amount: null, kind: "none", upper: false };
-  if (!/\d/.test(t)) return none; // '미정'·'상담 후 결정'·빈칸
+  // 신청서 선택지 '상담 후 결정'은 따로 센다. '미정'·빈칸은 미기재다.
+  if (!/\d/.test(t))
+    return /상담후결정/.test(t) ? { amount: null, kind: "undecided", upper: false } : none;
   // 인코딩이 깨진 답('5õ����')은 금액을 적었을 수 있으니 미기재로 버리지 않는다.
   if (/�/.test(t)) return { amount: null, kind: "unclear", upper: false };
   if (/^01\d{8,9}$/.test(t.replace(/[-.]/g, ""))) return none; // 연락처를 잘못 넣은 것

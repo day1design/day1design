@@ -209,6 +209,86 @@
       .sms-modal-panel {
         max-width: 640px;
       }
+
+      /* 자동 발송 문구(읽기 전용) */
+      .sms-toolbar-gap {
+        margin-top: 28px;
+      }
+      .sms-card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .sms-auto-badge {
+        flex: none;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 500;
+        background: #ecfdf5;
+        color: #047857;
+      }
+      button.sms-card-body {
+        display: block;
+        width: 100%;
+        text-align: left;
+        font: inherit;
+        font-size: 12px;
+        cursor: pointer;
+      }
+      button.sms-card-body::after {
+        content: "";
+        position: absolute;
+        inset: auto 0 0;
+        height: 36px;
+        background: linear-gradient(rgba(250, 251, 252, 0), #fafbfc);
+      }
+      button.sms-card-body:hover,
+      button.sms-card-body:focus-visible {
+        border-color: var(--c-brand);
+      }
+      .sms-auto-note {
+        margin: 0;
+        font-size: 12px;
+        color: var(--c-text-sub);
+        word-break: keep-all;
+      }
+      .sms-view {
+        width: min(560px, calc(100vw - 32px));
+        max-height: calc(100dvh - 32px);
+        margin: auto; /* reset.css 의 margin:0 때문에 가운데 정렬이 풀린다 */
+        padding: 0;
+        border: none;
+        border-radius: var(--radius);
+        background: var(--c-surface);
+        color: var(--c-text);
+        box-shadow: var(--shadow-pop);
+      }
+      .sms-view::backdrop {
+        background: rgba(17, 24, 39, 0.5);
+      }
+      .sms-view .modal-body {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .sms-view-text {
+        font-size: 13px;
+        line-height: 1.6;
+        white-space: pre-wrap;
+        word-break: break-word;
+        background: #fafbfc;
+        border: 1px solid var(--c-border-soft);
+        border-radius: var(--radius-sm);
+        padding: 12px 14px;
+      }
+      .sms-view-actions {
+        display: flex;
+        justify-content: flex-end;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
     </style>
     <script>
       window.ADMIN_PAGE = { title: "문자발송", nav: "sms" };
@@ -242,6 +322,13 @@
 
         <section class="sms-panel active" data-panel="templates">
           <div class="sms-toolbar">
+            <h2>자동 발송 문구</h2>
+          </div>
+          <div class="sms-grid" id="autoGrid">
+            <div class="empty-state">불러오는 중...</div>
+          </div>
+
+          <div class="sms-toolbar sms-toolbar-gap">
             <h2>등록된 템플릿</h2>
             <button
               type="button"
@@ -337,9 +424,30 @@
       </div>
     </div>
 
+    <dialog class="sms-view" id="autoView" aria-labelledby="autoViewTitle">
+      <form method="dialog">
+        <div class="modal-head">
+          <h2 id="autoViewTitle">자동 발송 문구</h2>
+          <button class="icon-btn" value="" aria-label="닫기">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="sms-card-subject" id="autoViewSubject"></div>
+          <div class="sms-view-text" id="autoViewText"></div>
+          <div class="sms-meta" id="autoViewMeta"></div>
+          <p class="sms-auto-note" id="autoViewNote"></p>
+          <div class="sms-view-actions">
+            <button class="btn btn-ghost" value="">닫기</button>
+            <button class="btn btn-primary" value="copy">
+              이 문구로 새 템플릿
+            </button>
+          </div>
+        </div>
+      </form>
+    </dialog>
+
     <div class="toast" id="toast"></div>
     <script defer src="config.js"></script>
     <script defer src="admin.js?v=20260911-emblem"></script>
-    <script defer src="sms.js?v=20260520-iife"></script>
+    <script defer src="sms.js?v=20261201-sms"></script>
   </body>
 </html>

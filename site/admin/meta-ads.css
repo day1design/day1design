@@ -618,9 +618,36 @@
   overflow-x: auto;
 }
 
-/* 썸네일 자리 — 아이콘/이미지 교체용 래퍼. 부모 flex 레이아웃에 영향 주지 않는다 */
+/* 썸네일 자리 — 아이콘/이미지 교체용 버튼. 누르거나 마우스를 올리면 큰 이미지가 뜬다(thumb-peek) */
 .mads-thumb-slot {
-  display: contents;
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  font: inherit;
+  line-height: 0;
+}
+.mads-thumb-slot:focus-visible {
+  outline: 2px solid var(--c-info);
+  outline-offset: 2px;
+}
+
+/* 유입통계 「광고별 효율」에서 넘어올 때(#ads) 상단바에 가리지 않게 하고, 맞는 광고 행을 잠시 강조한다 */
+#ads {
+  scroll-margin-top: calc(var(--tb-h, 60px) + 12px);
+}
+.mads-ads-table tr.is-focus td {
+  animation: mads-focus 2.4s ease-out 2;
+}
+@keyframes mads-focus {
+  0%,
+  40% {
+    background: #fef3c7;
+  }
+  100% {
+    background: transparent;
+  }
 }
 
 /* ─── 영상 유지율 ─────────────────────────────── */
@@ -805,6 +832,129 @@
   .mads-vid-foot {
     gap: 10px;
   }
+}
+
+/* 초 단위 시청 유지 꺾은선. 선과 면은 SVG(비율 고정 없이 늘림), 점·눈금·말풍선은 HTML 로 얹어
+   폭이 바뀌어도 점이 찌그러지지 않는다 */
+.mads-curve {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  grid-template-rows: 26px 150px 18px;
+  outline: none;
+}
+.mads-curve:focus-visible {
+  border-radius: 6px;
+  box-shadow: 0 0 0 2px var(--c-info);
+}
+.mads-curve-tip {
+  grid-column: 2;
+  position: relative;
+  justify-self: start;
+  align-self: start;
+  transform: translateX(-50%);
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #111827;
+  color: #fff;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mads-curve-tip b {
+  font-weight: 700;
+}
+.mads-curve-tip.is-start {
+  transform: none;
+}
+.mads-curve-tip.is-end {
+  transform: translateX(-100%);
+}
+.mads-curve-tip.is-hint {
+  transform: none;
+  padding: 3px 0;
+  background: none;
+  color: var(--c-text-muted);
+}
+.mads-curve-y {
+  grid-column: 1;
+  grid-row: 2;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  margin: -6px 0;
+  font-size: 9px;
+  color: var(--c-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.mads-curve-plot {
+  grid-column: 2;
+  grid-row: 2;
+  position: relative;
+  touch-action: pan-y;
+  cursor: crosshair;
+}
+.mads-curve-plot svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.mads-curve-plot path {
+  vector-effect: non-scaling-stroke;
+}
+.mads-curve-grid {
+  fill: none;
+  stroke: #eef0f3;
+  stroke-width: 1;
+}
+.mads-curve-area {
+  fill: rgba(37, 99, 235, 0.08);
+  stroke: none;
+}
+.mads-curve-line {
+  fill: none;
+  stroke: #2563eb;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.mads-curve-dot {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #2563eb;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+.mads-curve-dot.is-on {
+  width: 10px;
+  height: 10px;
+  border: 2px solid #fff;
+  box-shadow: 0 0 0 1px #2563eb;
+}
+.mads-curve-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px dashed #64748b;
+  pointer-events: none;
+}
+.mads-curve-x {
+  grid-column: 2;
+  grid-row: 3;
+  position: relative;
+  font-size: 9px;
+  color: var(--c-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.mads-curve-x span {
+  position: absolute;
+  top: 4px;
+  transform: translateX(-50%);
+}
+.mads-curve-x span:first-child {
+  transform: none;
 }
 
 /* 구간 옆 초 표기 — "25%"가 몇 초인지 붙어야 길이가 다른 소재를 같은 칸에서

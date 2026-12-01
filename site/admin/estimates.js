@@ -536,12 +536,11 @@ function fmtShare(count, total) {
 // tests/estimate-budget.test.mjs 가 이 BEGIN~END 구간을 읽어 두 벌을 같은
 // 문구표로 돌리고, 어긋나면 실패한다.
 const BUDGET_BANDS = [
-  { max: 3000, label: "3천만원 미만", key: "b1" },
-  { max: 5000, label: "3~5천만원", key: "b2" },
-  { max: 7000, label: "5~7천만원", key: "b3" },
-  { max: 10000, label: "7천~1억", key: "b4" },
-  { max: 15000, label: "1억~1억5천", key: "b5" },
-  { max: Infinity, label: "1억5천 이상", key: "b6" },
+  { max: 7000, label: "7천만원 미만", key: "b1" },
+  { max: 10000, label: "7천만원~1억", key: "b2" },
+  { max: 15000, label: "1억~1억5천", key: "b3" },
+  { max: 20000, label: "1억5천~2억", key: "b4" },
+  { max: Infinity, label: "2억 이상", key: "b5" },
 ];
 const BUDGET_HANGUL = {
   일: 1,
@@ -594,7 +593,7 @@ function budgetAreaPyeong(r) {
 function budgetNormalize(raw) {
   let t = String(raw || "")
     .normalize("NFC")
-    .replace(/[,\s]/g, "")
+    .replace(/[,\s_]/g, "") // Meta 입력양식 답은 띄어쓰기 대신 밑줄('7천만원_미만')
     .replace(/[∼〜～]/g, "~");
   for (const [k, v] of Object.entries(BUDGET_HANGUL)) {
     for (const unit of ["억", "천", "백"]) t = t.split(k + unit).join(v + unit);
@@ -733,11 +732,13 @@ function budgetPerPyeong(t, area) {
 }
 
 // kind: amount(적은 금액) · pyeong(평당×면적) · inferred(숫자만 적어 단위 추정)
-//       · unclear(금액은 적었으나 읽지 못함) · none(금액 표시 없음)
+//       · unclear(금액은 적었으나 읽지 못함) · undecided('상담 후 결정') · none(금액 표시 없음)
 function readBudget(raw, { area = null } = {}) {
   const t = budgetNormalize(raw);
   const none = { amount: null, kind: "none", upper: false };
-  if (!/\d/.test(t)) return none; // '미정'·'상담 후 결정'·빈칸
+  // 신청서 선택지 '상담 후 결정'은 따로 센다. '미정'·빈칸은 미기재다.
+  if (!/\d/.test(t))
+    return /상담후결정/.test(t) ? { amount: null, kind: "undecided", upper: false } : none;
   // 인코딩이 깨진 답('5õ����')은 금액을 적었을 수 있으니 미기재로 버리지 않는다.
   if (/�/.test(t)) return { amount: null, kind: "unclear", upper: false };
   if (/^01\d{8,9}$/.test(t.replace(/[-.]/g, ""))) return none; // 연락처를 잘못 넣은 것
@@ -798,6 +799,7 @@ function estimateBudget(r = {}) {
 // 통계 막대·카드·상세·엑셀이 같은 이름을 쓴다
 const BUDGET_CHECK = { key: "bcheck", label: "금액 확인 필요" };
 const BUDGET_NONE = { key: "bnone", label: "금액 미기재" };
+const BUDGET_UNDECIDED = { key: "bundecided", label: "상담 후 결정" };
 const BUDGET_KIND_NOTE = {
   manual: "직접 입력",
   pyeong: "평당 단가×면적",
@@ -806,6 +808,7 @@ const BUDGET_KIND_NOTE = {
 
 function budgetBucketKey(b) {
   if (b.band >= 0) return BUDGET_BANDS[b.band].key;
+  if (b.kind === "undecided") return BUDGET_UNDECIDED.key;
   return b.kind === "unclear" ? BUDGET_CHECK.key : BUDGET_NONE.key;
 }
 
@@ -830,28 +833,31 @@ function budgetCardHtml(r) {
     const note = { manual: "직접입력", pyeong: "평당환산", inferred: "추정" }[b.kind];
     return `${escapeHtml(BUDGET_BANDS[b.band].label)}${note ? ` <small class="est-budget-note">${note}</small>` : ""}`;
   }
+  if (b.kind === "undecided") return '<span class="est-budget-none">상담 후 결정</span>';
   return b.kind === "unclear"
     ? '<span class="est-budget-check">확인 필요</span>'
     : '<span class="est-budget-none">미기재</span>';
 }
 
-// 상세 고객 정보 칸: 반영한 금액, 고객이 적은 답, 직접 입력 버튼
+// 상세 고객 정보 칸: 고객이 고른·적은 답을 굵게 앞에 두고, 통계에 넣은 금액·구간은 아래 작은 글씨로
+// (2026-12-01 데이원 요청 "고객 답을 볼드 처리해서 메인으로"). 직접 입력 버튼은 그대로.
 function budgetDetailHtml(r) {
   const b = estimateBudget(r);
-  let head;
-  let cls = "";
+  const answer = b.raw
+    ? `<span>${escapeHtml(b.raw.replace(/_/g, " "))}</span>`
+    : '<span class="empty">고객이 적은 예산 없음</span>';
+  let counted;
   if (b.band >= 0) {
     const note = BUDGET_KIND_NOTE[b.kind];
-    head = `${fmtManwon(b.amount)}${b.upper ? " 이하" : ""} · ${escapeHtml(BUDGET_BANDS[b.band].label)}${note ? ` <small class="est-budget-note">${note}</small>` : ""}`;
+    counted = `통계 반영 ${fmtManwon(b.amount)}${b.upper ? " 이하" : ""} · ${escapeHtml(BUDGET_BANDS[b.band].label)}${note ? ` (${note})` : ""}`;
   } else if (b.kind === "unclear") {
-    head = "금액 확인 필요";
-    cls = ' class="est-budget-check"';
+    counted = '<span class="est-budget-check">금액 확인 필요</span>';
+  } else if (b.kind === "undecided") {
+    counted = "통계 반영 · 상담 후 결정";
   } else {
-    head = "미기재";
-    cls = ' class="empty"';
+    counted = "통계 반영 · 미기재";
   }
-  const said = b.raw ? `고객 답 «${escapeHtml(b.raw)}»` : "고객이 적은 예산 없음";
-  return `<span${cls}>${head}</span><em class="nd-budget-said">${said}</em>
+  return `${answer}<em class="nd-budget-said">${counted}</em>
                 <button type="button" class="nd-budget-edit" data-budget-edit>${b.kind === "manual" ? "직접 입력 수정" : "가용 예산 직접 입력"}</button>`;
 }
 
@@ -872,7 +878,9 @@ function budgetInputHint(r, text) {
         ? `${fmtManwon(read.amount)} · ${escapeHtml(BUDGET_BANDS[index].label)}`
         : read.kind === "unclear"
           ? "금액 확인 필요"
-          : "미기재";
+          : read.kind === "undecided"
+            ? "상담 후 결정"
+            : "미기재";
     return { ok: true, amount: 0, html: `비워 두면 고객이 적은 답으로 셉니다 → ${tail}` };
   }
   const read = readBudget(t, { area });
@@ -919,6 +927,7 @@ function renderBudgetStats(list) {
   }
   const counts = new Map([
     ...BUDGET_BANDS.map((b) => [b.key, 0]),
+    [BUDGET_UNDECIDED.key, 0],
     [BUDGET_CHECK.key, 0],
     [BUDGET_NONE.key, 0],
   ]);
@@ -959,23 +968,35 @@ function renderBudgetStats(list) {
         "금액은 적었지만 단위를 읽을 수 없는 건 — 누르면 해당 접수만 보고, 상세의 «가용 예산 직접 입력»으로 금액을 넣을 수 있습니다",
       )
     : "";
+  const undecidedRow = counts.get(BUDGET_UNDECIDED.key)
+    ? row(
+        BUDGET_UNDECIDED.key,
+        BUDGET_UNDECIDED.label,
+        " is-none",
+        "신청서에서 «상담 후 결정»을 고른 건 — 누르면 해당 접수만 봅니다",
+      )
+    : "";
   const noneRow = counts.get(BUDGET_NONE.key)
     ? row(
         BUDGET_NONE.key,
         BUDGET_NONE.label,
         " is-none",
-        "금액을 적지 않았거나 «미정»·«상담 후 결정»처럼 금액 없이 답한 건",
+        "금액을 적지 않았거나 «미정»처럼 금액 없이 답한 건",
       )
     : "";
   wrap.innerHTML =
-    rows || checkRow || noneRow
-      ? rows + checkRow + noneRow
+    rows || undecidedRow || checkRow || noneRow
+      ? rows + undecidedRow + checkRow + noneRow
       : '<div class="est-channel-empty">예산을 적은 접수가 없습니다</div>';
   if (sub) {
-    const active = [...BUDGET_BANDS, BUDGET_CHECK, BUDGET_NONE].find(
+    const active = [...BUDGET_BANDS, BUDGET_UNDECIDED, BUDGET_CHECK, BUDGET_NONE].find(
       (b) => b.key === budgetFilterKey,
     );
-    const read = total - counts.get(BUDGET_CHECK.key) - counts.get(BUDGET_NONE.key);
+    const read =
+      total -
+      counts.get(BUDGET_UNDECIDED.key) -
+      counts.get(BUDGET_CHECK.key) -
+      counts.get(BUDGET_NONE.key);
     sub.textContent = active
       ? `«${active.label}» 접수만 보는 중 · 다시 누르면 해제`
       : `가용 예산 · ${fmtInt(read)}건 반영${manual ? ` (직접 입력 ${fmtInt(manual)})` : ""}`;
@@ -1227,10 +1248,34 @@ const SOURCE_LABELS_EXPORT = {
   referral: "Referral",
   other: "기타",
 };
+// 긴 요청 내용도 엑셀에서 행이 길어지지 않게 줄바꿈은 « / »로 이어 한 줄로 넣는다(내용은 그대로).
 function csvEscape(v) {
-  const s = v == null ? "" : String(v);
-  if (/[",\n\r]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  const s = (v == null ? "" : String(v)).replace(/\s*[\r\n]+\s*/g, " / ").trim();
+  if (/[",]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
   return s;
+}
+// 연락처는 접수 경로마다 하이픈 유무가 달라 엑셀이 숫자로 바꿔 버린다 → 000-0000-0000 으로 맞춘다.
+function exportPhone(value) {
+  let d = String(value || "").replace(/\D/g, "");
+  if (d.startsWith("82") && d.length >= 11) d = `0${d.slice(2)}`;
+  // 국내 번호(0으로 시작)만 맞춘다. 해외 번호·자릿수가 틀린 번호는 고객이 적은 그대로 둔다.
+  if (!d.startsWith("0")) return String(value || "");
+  if (d.length === 11) return `${d.slice(0, 3)}-${d.slice(3, 7)}-${d.slice(7)}`;
+  if (d.length === 10 && d.startsWith("02")) return `${d.slice(0, 2)}-${d.slice(2, 6)}-${d.slice(6)}`;
+  if (d.length === 10) return `${d.slice(0, 3)}-${d.slice(3, 6)}-${d.slice(6)}`;
+  if (d.length === 9 && d.startsWith("02")) return `${d.slice(0, 2)}-${d.slice(2, 5)}-${d.slice(5)}`;
+  return String(value || "");
+}
+const EXPORT_AD_SOURCES = new Set(["meta", "instagram_ad", "facebook_ad", "naver_gfa"]);
+// 남기실 말씀: 워커가 Detail 앞에 붙인 '가용예산:' 줄은 뺀다. Meta 입력양식 접수는 자유 문장이 없고
+// 표준 항목 줄만 있으므로 비우고, 매핑되지 않은 질문은 뒤쪽 열로 따로 나간다.
+function exportMessage(r) {
+  if (r.MetaLeadId || r.MetaFieldData) return "";
+  return String(r.Detail || "")
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*가용\s*예산\s*[:：]/.test(line))
+    .join("\n")
+    .trim();
 }
 function exportFilteredCsv() {
   const list = budgetFiltered(filtered());
@@ -1246,65 +1291,45 @@ function exportFilteredCsv() {
       if (!formCols.includes(question)) formCols.push(question);
     }
   }
+  // 열은 견적문의·랜딩 신청서 항목을 데이원 구글 시트 순서로 두고(2026-12-01 데이원 요청),
+  // 접수 때 받지 않는 값(지역·전화상담·내방상담)은 넣지 않는다. 운영 칸(상태·담당자·메모·캠페인)은 뒤에.
   const headers = [
     "접수일시",
+    "유입형태",
     "이름",
     "연락처",
     "이메일",
-    "출처",
-    "캠페인",
-    "공간유형",
-    "평형",
-    "지점",
     "주소",
-    "상세주소",
+    "평형",
     "희망일정",
     "가용예산",
-    "예산 반영액(만원)",
-    "예산 구간",
-    "예산 근거",
-    "상담예약일시",
-    "상담지점",
+    "상담 희망 지점",
+    "남기실 말씀",
     "상태",
     "담당자",
     "메모",
-    "유입경로",
+    "캠페인",
     ...formCols.map(formLabel),
   ];
   const rows = list.map((r, i) => {
     const srcKey = (r.Source || "homepage").toLowerCase();
+    const inflow = EXPORT_AD_SOURCES.has(srcKey) ? "광고" : srcKey === "manual" ? "직접 등록" : "자연";
     return [
       fmtDateTime(r.SubmittedAt) || "",
+      inflow,
       r.Name || "",
-      r.Phone || "",
+      exportPhone(r.Phone),
       r.Email || "",
-      SOURCE_LABELS_EXPORT[srcKey] || srcKey,
-      r.Campaign || "",
-      r.SpaceType || "",
+      [r.Address, r.AddressDetail].filter(Boolean).join(" "),
       r.SpaceSize || "",
-      r.Branch || "",
-      r.Address || "",
-      r.AddressDetail || "",
       r.Schedule || "",
-      r.Budget || r.Detail || "",
-      ...(() => {
-        const b = estimateBudget(r);
-        return [
-          b.amount === null ? "" : Math.round(b.amount),
-          b.band >= 0
-            ? BUDGET_BANDS[b.band].label
-            : b.kind === "unclear"
-              ? BUDGET_CHECK.label
-              : BUDGET_NONE.label,
-          BUDGET_KIND_NOTE[b.kind] || (b.band >= 0 ? "고객 답" : ""),
-        ];
-      })(),
-      r.ConsultAt ? fmtConsultAt(r.ConsultAt) : "",
-      r.ConsultBranch || "",
+      budgetTextOf(r),
+      r.Branch || "지점 무관",
+      exportMessage(r),
       r.Status || "",
       r.Assignee || "",
       r.Memo || "",
-      r.Referral || "",
+      r.Campaign || "",
       ...formCols.map((question) => answerMaps[i][question] || ""),
     ];
   });
@@ -1416,7 +1441,7 @@ function estimateRowHtml(r, sessionNo) {
               </span>
               <span class="est-row-status">${statusBadge(r.Status)}${rowBookingHtml(r)}</span>
               <span class="est-row-plan" title="${planTitle}">${escapeHtml(typeSize)} · ${escapeHtml(schedule)} · ${budget}</span>
-              <span class="est-row-branch">${branchBadge(r.Branch || "지점 미지정")}</span>
+              <span class="est-row-branch">${branchBadge(r.Branch || "지점 무관")}</span>
               <span class="est-row-src">${sources}</span>
             </button>
             <button type="button" class="est-row-detail" data-est-open>상세</button>
@@ -1912,7 +1937,7 @@ async function openDetail(id) {
         ${r.Phone || r.Email ? `<button class="nd-act ghost" type="button" id="btnCopyContact">복사</button>` : ""}
       </div>
       <div class="nd-meta">
-        ${fmtDateTime(r.SubmittedAt)} 접수 · IP ${escapeHtml(r.IP || "—")} · 희망 지점 ${escapeHtml(r.Branch || "미지정")}
+        ${fmtDateTime(r.SubmittedAt)} 접수 · IP ${escapeHtml(r.IP || "—")} · 희망 지점 ${escapeHtml((r.Branch || "지점 무관").replace(/^지점\s*/, ""))}
       </div>
       ${visitorMetaHtml(r)}
       ${adSourceHtml(r)}

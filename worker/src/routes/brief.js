@@ -16,13 +16,15 @@ import { jsonOk, jsonError } from "../lib/response.js";
 import { timingSafeEqual } from "../lib/auth.js";
 import { briefOverview } from "./meta-ads.js";
 import { briefSummary, briefFunnel } from "./analytics.js";
-import { BUDGET_BANDS, estimateBudget } from "../lib/estimate-budget.js";
+import { BUDGET_BANDS, budgetBandIndex, estimateBudget } from "../lib/estimate-budget.js";
 import { buildNaverBrief } from "./naver-ads.js";
 
 const MAX_DAYS = 180;
 // 금액별 집계에 읽는 접수 행 상한. 7일이면 수십 건이고, 180일을 불러도 이 안에 든다.
 // 넘으면 truncated 로 알린다(잘린 채 전체인 것처럼 보고하지 않게).
 const BUDGET_ROW_LIMIT = 2000;
+// '1억원 이상' 구간의 시작 번호. 구간이 바뀌어도 금액 경계(1억)로 찾는다.
+const HIGH_BUDGET_BAND = budgetBandIndex(10000);
 
 // KST 기준 날짜 문자열. 광고계정도 서울 시간대라 여기서 기준을 맞춰야
 // "어제까지"가 어드민 화면과 같은 날을 가리킨다.
@@ -237,7 +239,8 @@ async function collectLeads(env, period) {
 export function summarizeBudgets(rows = []) {
   const truncated = rows.length > BUDGET_ROW_LIMIT;
   const list = truncated ? rows.slice(0, BUDGET_ROW_LIMIT) : rows;
-  const bands = BUDGET_BANDS.map((b) => ({ key: b.key, label: b.label, n: 0, meta: 0 }));
+  // high: 1억원 이상 구간. 보고서가 구간 키를 외우지 않고 이 값으로 강조한다.
+  const bands = BUDGET_BANDS.map((b, i) => ({ key: b.key, label: b.label, n: 0, meta: 0, high: i >= HIGH_BUDGET_BAND }));
   const missing = { key: "none", label: "미기재·분류 불가", n: 0, meta: 0 };
   let high = 0;
   for (const row of list) {
@@ -246,7 +249,7 @@ export function summarizeBudgets(rows = []) {
     const slot = band >= 0 ? bands[band] : missing;
     slot.n += 1;
     if (isMeta) slot.meta += 1;
-    if (band >= 4) high += 1; // 1억~1억5천, 1억5천 이상
+    if (band >= HIGH_BUDGET_BAND) high += 1; // 1억~1억5천, 1억5천~2억, 2억 이상
   }
   const total = list.length;
   const classified = total - missing.n;

@@ -19,11 +19,11 @@ async function fetchWithTimeout(url, init, timeoutMs = 15000) {
   finally { clearTimeout(timer); }
 }
 
-function utf8ByteLength(s) {
+export function utf8ByteLength(s) {
   return new TextEncoder().encode(String(s || "")).length;
 }
 
-function pickSmsType(content) {
+export function pickSmsType(content) {
   return utf8ByteLength(content) <= SMS_BYTE_LIMIT ? "SMS" : "LMS";
 }
 

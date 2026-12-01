@@ -11,10 +11,16 @@
 
   const TPL_LIST_PATH = "/api/sms/templates";
   const LOGS_PATH = "/api/sms/logs";
+  const AUTO_PATH = "/api/sms/auto-templates";
+  const AUTO_NOTE =
+    "접수 시 자동으로 나가는 문구입니다. 수정은 담당자에게 요청해 주세요.";
 
   let templates = [];
   let logs = [];
   let editingId = null;
+  let autoTemplates = [];
+  let autoDays = 30;
+  let viewing = null;
 
   const grid = document.getElementById("tplGrid");
   const logsWrap = document.getElementById("logsWrap");
@@ -31,6 +37,14 @@
   const elSubjectLen = document.getElementById("tplSubjectLen");
   const elContentLen = document.getElementById("tplContentLen");
   const elContentBytes = document.getElementById("tplContentBytes");
+
+  const autoGrid = document.getElementById("autoGrid");
+  const autoView = document.getElementById("autoView");
+  const viewTitle = document.getElementById("autoViewTitle");
+  const viewSubject = document.getElementById("autoViewSubject");
+  const viewText = document.getElementById("autoViewText");
+  const viewMeta = document.getElementById("autoViewMeta");
+  document.getElementById("autoViewNote").textContent = AUTO_NOTE;
 
   function utf8ByteLength(s) {
     return new TextEncoder().encode(String(s || "")).length;
@@ -120,6 +134,93 @@
     elContentBytes.textContent = String(utf8ByteLength(fContent.value));
     openModal(tplModal);
     setTimeout(() => fName.focus(), 30);
+  }
+
+  // ─── 자동 발송 문구(접수확인 3종, 읽기 전용) ───
+  // 문구는 서버가 실제 발송 코드로 만들어 준다. 여기서 고쳐도 자동 발송 문구는 바뀌지 않는다.
+  async function loadAutoTemplates() {
+    try {
+      const data = await api(AUTO_PATH);
+      autoTemplates = data.records || [];
+      autoDays = data.days || autoDays;
+      renderAutoTemplates();
+    } catch (e) {
+      autoGrid.innerHTML = `<div class="empty-state">불러오기 실패: ${escapeHtml(e.message || "")}</div>`;
+    }
+  }
+
+  function recentLine(t) {
+    const r = t.recent;
+    if (!r) return "";
+    if (!r.sent) return `최근 ${autoDays}일 발송 없음`;
+    return `최근 ${autoDays}일 ${r.sent}건 발송 · 마지막 ${fmtDate(r.lastSentAt)}`;
+  }
+
+  function subjectLine(t) {
+    return `${t.Subject} · ${t.smsType} ${t.bytes} bytes`;
+  }
+
+  function renderAutoTemplates() {
+    if (!autoTemplates.length) {
+      autoGrid.innerHTML =
+        '<div class="empty-state">자동 발송 문구가 없습니다.</div>';
+      return;
+    }
+    autoGrid.innerHTML = autoTemplates
+      .map((t) => {
+        const recent = recentLine(t);
+        return `
+      <article class="sms-card" data-channel="${escapeHtml(t.channel)}">
+        <div class="sms-card-head">
+          <span class="sms-card-name">${escapeHtml(t.label)}</span>
+          <span class="sms-auto-badge">자동 발송</span>
+        </div>
+        <div class="sms-card-subject">${escapeHtml(subjectLine(t))}</div>
+        <button type="button" class="sms-card-body" data-act="view" aria-label="${escapeHtml(t.label)} 문구 전체 보기">${escapeHtml(t.Content)}</button>
+        ${recent ? `<div class="sms-meta">${escapeHtml(recent)}</div>` : ""}
+        <p class="sms-auto-note">${AUTO_NOTE}</p>
+        <div class="sms-card-actions">
+          <button type="button" class="btn btn-ghost btn-sm" data-act="view">전체 보기</button>
+          <button type="button" class="btn btn-primary btn-sm" data-act="copy">이 문구로 새 템플릿</button>
+        </div>
+      </article>`;
+      })
+      .join("");
+  }
+
+  autoGrid.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-act]");
+    const card = btn?.closest("[data-channel]");
+    const t = card && autoTemplates.find((x) => x.channel === card.dataset.channel);
+    if (!t) return;
+    if (btn.dataset.act === "view") openAutoView(t);
+    else copyAuto(t);
+  });
+
+  function openAutoView(t) {
+    viewing = t;
+    viewTitle.textContent = t.label;
+    viewSubject.textContent = subjectLine(t);
+    viewText.textContent = t.Content;
+    viewMeta.textContent = recentLine(t);
+    viewMeta.hidden = !viewMeta.textContent;
+    autoView.returnValue = "";
+    autoView.showModal();
+  }
+  autoView.addEventListener("close", () => {
+    if (autoView.returnValue === "copy" && viewing) copyAuto(viewing);
+  });
+  autoView.addEventListener("click", (e) => {
+    if (e.target === autoView) autoView.close();
+  });
+
+  // 새 템플릿 작성 창을 이 문구로 채워 연다. 저장하면 일반 템플릿이 된다.
+  function copyAuto(t) {
+    openTemplate({
+      Name: `${t.label} 접수 확인 (복사)`,
+      Subject: t.Subject,
+      Content: t.Content,
+    });
   }
 
   async function loadTemplates() {
@@ -244,7 +345,7 @@
 
   (async function init() {
     await util.ensureAuth?.();
-    await loadTemplates();
+    await Promise.all([loadAutoTemplates(), loadTemplates()]);
     await loadLogs();
     maybeShowBanner();
   })();

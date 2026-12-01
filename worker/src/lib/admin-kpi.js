@@ -34,9 +34,11 @@ const COMPARISON_METRICS = Object.freeze([
 ]);
 const ALL_STORED_METRICS = Object.freeze([...BUSINESS_METRICS, ...BUDGET_METRICS]);
 
+// 구간은 estimate-budget.js 의 BUDGET_BANDS(신청서 선택지, 2026-12-01)와 같은 순서다.
+// 저장 칸 budget0~6 은 그대로 쓰고, 옛 6구간 시절의 budget5 칸은 비워 둔다(null 이름은 화면에 내지 않는다).
 const BUDGET_BANDS = Object.freeze([
-  "3천만원 미만", "3천-5천만원 미만", "5천-7천만원 미만", "7천만원-1억원 미만",
-  "1억-1억5천만원 미만", "1억5천만원 이상", "미기재·분류 불가",
+  "7천만원 미만", "7천만원-1억원 미만", "1억-1억5천만원 미만", "1억5천-2억원 미만",
+  "2억원 이상", null, "미기재·분류 불가",
 ]);
 
 function pad(value) { return String(value).padStart(2, "0"); }
@@ -155,12 +157,11 @@ export function parseBudgetWon(value) {
 export function budgetBand(value) {
   const won = parseBudgetWon(value);
   if (won === null) return BUDGET_BANDS[6];
-  if (won < 3000) return BUDGET_BANDS[0];
-  if (won < 5000) return BUDGET_BANDS[1];
-  if (won < 7000) return BUDGET_BANDS[2];
-  if (won < 10000) return BUDGET_BANDS[3];
-  if (won < 15000) return BUDGET_BANDS[4];
-  return BUDGET_BANDS[5];
+  if (won < 7000) return BUDGET_BANDS[0];
+  if (won < 10000) return BUDGET_BANDS[1];
+  if (won < 15000) return BUDGET_BANDS[2];
+  if (won < 20000) return BUDGET_BANDS[3];
+  return BUDGET_BANDS[4];
 }
 
 async function dirtyBusinessDays(db, period) {
@@ -362,7 +363,7 @@ function buildBudgetBands(current, previous) {
     name: BUDGET_BANDS[index],
     current: current[metric] == null ? null : current[metric],
     previous: previous[metric] == null ? null : previous[metric],
-  })).filter((band) => band.current != null || band.previous != null);
+  })).filter((band) => band.name && (band.current != null || band.previous != null));
 }
 
 function statusFromCoverage(coverageMap) {

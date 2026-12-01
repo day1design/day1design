@@ -130,10 +130,12 @@ test("organic attribution includes only search-originated homepage leads", () =>
   assert.equal(classifyOrganicLead({ FirstSource: "instagram" }), null);
 });
 
-test("budget strings map to the seven fixed bands", () => {
+test("budget strings map to the application form bands", () => {
   assert.equal(parseBudgetWon("1억 5천만원"), 15000);
-  assert.equal(budgetBand("3천만원"), "3천-5천만원 미만");
-  assert.equal(budgetBand("1억 5천만원"), "1억5천만원 이상");
+  assert.equal(budgetBand("3천만원"), "7천만원 미만");
+  assert.equal(budgetBand("7천만원"), "7천만원-1억원 미만");
+  assert.equal(budgetBand("1억 5천만원"), "1억5천-2억원 미만");
+  assert.equal(budgetBand("2억"), "2억원 이상");
   assert.equal(budgetBand(""), "미기재·분류 불가");
 });
 
@@ -161,7 +163,8 @@ test("KPI reuses saved business rollups, Meta daily rows, and exact GA4 snapshot
     assert.equal(result.metrics.cpl.current, 10);
     assert.equal(result.metrics.users.current, 17);
     assert.equal(result.metrics.sessions.previous, 20);
-    assert.equal(result.budgetBands.find((band) => band.name === "3천-5천만원 미만").current, 7);
+    assert.equal(result.budgetBands.find((band) => band.name === "7천만원-1억원 미만").current, 7);
+    assert.ok(result.budgetBands.every((band) => band.name), "비워 둔 옛 칸(budget5)은 내보내지 않는다");
   } finally {
     sqlite.close();
   }

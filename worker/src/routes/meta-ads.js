@@ -124,6 +124,12 @@ export async function handleMetaAds(request, env, ctx) {
     return getAdThumbUrls(request, env);
   }
 
+  // GET /api/meta-ads/video-curves?range=7&ids=a,b — 영상 광고의 초 단위 시청 유지 곡선.
+  // 화면의 기간·광고만 insights 한 번으로 받고 캐시에 둔다(D1 에 쌓지 않는다)
+  if (path === "/video-curves" && request.method === "GET") {
+    return getVideoCurves(request, env);
+  }
+
   // GET /api/meta-ads/dow?range=30 — 요일별 집계
   if (path === "/dow" && request.method === "GET") {
     return listDow(request, env);
@@ -184,8 +190,9 @@ const OVERVIEW_CACHE_TTL_S = 24 * 60 * 60; // 물리 보관 24h (stale 서빙 �
 // 계산해 둔 응답(예: 그날 새벽분만 담긴 「오늘」)이 24시간 보관되면서 다음 날 「어제」 요청에
 // 그대로 나갔다(2026-11-21 아침 보고가 11/20 지출을 $250.63 대신 $17.2 로 보냄).
 // 동기화가 끝나면 키가 바뀌므로 이전 계산은 쓰이지 않는다.
+// v4: 광고 행에 링크 주소(linkUrl)를 더했다. 그 전에 계산한 응답에는 없으므로 다시 계산한다.
 function overviewCacheKey(range, sort, order, syncTag = "") {
-  return `https://meta-overview.internal/v3/${encodeURIComponent(syncTag || "nosync")}/${encodeURIComponent(range.startDate)}/${encodeURIComponent(range.endDate)}/${encodeURIComponent(sort)}/${encodeURIComponent(order)}`;
+  return `https://meta-overview.internal/v4/${encodeURIComponent(syncTag || "nosync")}/${encodeURIComponent(range.startDate)}/${encodeURIComponent(range.endDate)}/${encodeURIComponent(sort)}/${encodeURIComponent(order)}`;
 }
 async function lastSuccessfulSyncTag(env) {
   try {
@@ -616,6 +623,7 @@ async function listAds(request, env) {
          MAX(a.VideoId) AS VideoId,
          MAX(v.LengthSec) AS VideoLengthSec,
          MAX(ThumbnailUrl) AS ThumbnailUrl,
+         MAX(CreativeLinkUrl) AS CreativeLinkUrl,
          MAX(Status) AS Status,
          SUM(Impressions) AS Impressions,
          SUM(Clicks) AS Clicks,
@@ -683,6 +691,8 @@ async function listAds(request, env) {
         creativeType: String(r.CreativeType || ""),
         videoId: String(r.VideoId || ""),
         thumbnailUrl: String(r.ThumbnailUrl || ""),
+        // 광고가 보내는 주소(예: /lp/all). 유입통계의 랜딩 이름으로 그 랜딩 광고를 찾을 때 쓴다
+        linkUrl: String(r.CreativeLinkUrl || ""),
         status: String(r.Status || ""),
         impressions: imps,
         clicks,
@@ -1763,6 +1773,10 @@ async function mirrorCreativeThumb(env, creativeId, key) {
     if (res.ok) srcUrl = String(data?.thumbnail_url || data?.image_url || "");
   } catch {}
   if (!/^https:\/\//.test(srcUrl)) return false;
+  return copyImageToR2(env, srcUrl, key);
+}
+
+async function copyImageToR2(env, srcUrl, key) {
   try {
     const img = await fetch(srcUrl, { signal: AbortSignal.timeout(THUMB_FETCH_TIMEOUT_MS) });
     if (!img.ok) return false;
@@ -1776,6 +1790,66 @@ async function mirrorCreativeThumb(env, creativeId, key) {
   } catch {
     return false;
   }
+}
+
+// 큰 미리보기(썸네일에 마우스를 올리거나 누르면 뜨는 이미지)는 표의 작은 썸네일과 따로 둔다.
+// 작은 것은 Graph 기본값(64px)이라 크게 띄우면 뭉개진다. 상자 크기(thumbnail_width·height)를
+// 주면 그 비율로 잘리므로, 영상은 영상의 대표 썸네일(원본 비율, 대부분 9:16)을 쓰고
+// 이미지 소재는 원본 이미지를 쓴다. 둘 다 없을 때만 720px 정사각 썸네일을 쓴다.
+// fbcdn 주소는 서명 URL 이라 저장하지 않고, 작은 썸네일처럼 R2 공개 버킷에 복사해 고정한다.
+const THUMB_LG_R2_PREFIX = "meta-ads/thumbs-lg/";
+const THUMB_LG_MISS_CACHE = "meta-ads-thumb-lg-miss:v1";
+// 미스 1건당 외부 요청은 최대 4회(크리에이티브·영상 Graph 2회 + 이미지 2회). 6건이면 24회로
+// CF Free subrequest 50 한도 안에 든다. 남은 것은 다음 화면 열기에서 채운다
+const THUMB_LG_MAX_FETCH_PER_CALL = 6;
+const THUMB_LG_MAX_IMAGE_TRIES = 2;
+const THUMB_LG_BOX = "720";
+
+async function graphGet(path, params) {
+  const res = await fetch(
+    `https://graph.facebook.com/${META_API_VERSION}/${path}?${new URLSearchParams(params)}`,
+    { redirect: "manual", signal: AbortSignal.timeout(THUMB_FETCH_TIMEOUT_MS) },
+  );
+  if (!res.ok) return null;
+  return res.json().catch(() => null);
+}
+
+export async function largeThumbSources(token, creativeId) {
+  const creative = await graphGet(creativeId, {
+    fields: "video_id,image_url,thumbnail_url",
+    thumbnail_width: THUMB_LG_BOX,
+    thumbnail_height: THUMB_LG_BOX,
+    access_token: token,
+  });
+  if (!creative) return [];
+  const sources = [];
+  const videoId = String(creative.video_id || "");
+  if (/^\d{1,32}$/.test(videoId)) {
+    const video = await graphGet(videoId, {
+      fields: "thumbnails{uri,is_preferred}",
+      access_token: token,
+    }).catch(() => null);
+    const list = Array.isArray(video?.thumbnails?.data) ? video.thumbnails.data : [];
+    const preferred = list.find((t) => t?.is_preferred) || list[0];
+    sources.push(trustedCreativeUrl(preferred?.uri));
+  }
+  sources.push(trustedCreativeUrl(creative.image_url), trustedCreativeUrl(creative.thumbnail_url));
+  return [...new Set(sources.filter(Boolean).map(String))];
+}
+
+async function mirrorLargeCreativeThumb(env, creativeId, key) {
+  const token = String(env.META_AD_ACCESS_TOKEN || "").trim();
+  if (!token) return false;
+  let sources = [];
+  try {
+    sources = await largeThumbSources(token, creativeId);
+  } catch {
+    return false;
+  }
+  for (const src of sources.slice(0, THUMB_LG_MAX_IMAGE_TRIES)) {
+    if (await copyImageToR2(env, src, key)) return true;
+  }
+  return false;
 }
 
 const PRIVATE_THUMB_MAX_BYTES = 2 * 1024 * 1024;
@@ -2189,7 +2263,13 @@ export async function cacheFacebookVideoPreview(env, videoId, data, now, outcome
 async function getAdThumbUrls(request, env) {
   const base = String(env.R2_PUBLIC_BASE || "").replace(/\/$/, "");
   if (!env?.IMAGES || !base) return jsonError(500, "Server misconfigured");
-  const raw = new URL(request.url).searchParams.get("ids") || "";
+  const params = new URL(request.url).searchParams;
+  const large = params.get("size") === "lg";
+  const prefix = large ? THUMB_LG_R2_PREFIX : THUMB_R2_PREFIX;
+  const missCache = large ? THUMB_LG_MISS_CACHE : THUMB_MISS_CACHE;
+  const maxFetch = large ? THUMB_LG_MAX_FETCH_PER_CALL : THUMB_MAX_FETCH_PER_CALL;
+  const mirror = large ? mirrorLargeCreativeThumb : mirrorCreativeThumb;
+  const raw = params.get("ids") || "";
   const ids = [
     ...new Set(
       raw
@@ -2200,15 +2280,17 @@ async function getAdThumbUrls(request, env) {
   ].slice(0, THUMB_MAX_IDS);
 
   const urls = {};
+  // 한 번에 받는 수를 넘겨 이번에 받지 않은 것. 화면은 이것만 다음에 다시 묻고 나머지 null 은 기억해 둔다
+  const pending = [];
   let fetched = 0;
   const now = Date.now();
   const misses = {};
-  for (const [id, at] of Object.entries((await edgeCacheGet(THUMB_MISS_CACHE)) || {})) {
+  for (const [id, at] of Object.entries((await edgeCacheGet(missCache)) || {})) {
     if (now - Number(at) < THUMB_MISS_TTL_S * 1000) misses[id] = Number(at);
   }
   let missChanged = false;
   for (const id of ids) {
-    const key = `${THUMB_R2_PREFIX}${id}`;
+    const key = `${prefix}${id}`;
     let exists = false;
     try {
       exists = !!(await env.IMAGES.head(key));
@@ -2227,12 +2309,13 @@ async function getAdThumbUrls(request, env) {
       continue;
     }
     // 한 번에 다 받지 않는다 — 남은 건 다음 호출에서 채워진다
-    if (fetched >= THUMB_MAX_FETCH_PER_CALL) {
+    if (fetched >= maxFetch) {
       urls[id] = null;
+      pending.push(id);
       continue;
     }
     fetched += 1;
-    const copied = await mirrorCreativeThumb(env, id, key);
+    const copied = await mirror(env, id, key);
     urls[id] = copied ? `${base}/${key}` : null;
     if (!copied) {
       misses[id] = now;
@@ -2243,9 +2326,92 @@ async function getAdThumbUrls(request, env) {
     const kept = Object.entries(misses)
       .sort((a, b) => b[1] - a[1])
       .slice(0, THUMB_MISS_MAX);
-    await edgeCachePut(THUMB_MISS_CACHE, Object.fromEntries(kept), THUMB_MISS_TTL_S);
+    await edgeCachePut(missCache, Object.fromEntries(kept), THUMB_MISS_TTL_S);
   }
-  return jsonOk({ urls });
+  return jsonOk({ urls, pending });
+}
+
+// ─── 영상 시청 유지 곡선 ─────────────────────────────
+// video_play_curve_actions 는 재생한 사람 중 그 시점까지 보고 있던 비율(%) 22칸이다.
+// Meta Insights 문서 기준: 0~14번은 0~14초, 15~17번은 15~20·20~25·25~30초 구간,
+// 18~20번은 30~40·40~50·50~60초 구간, 21번은 60초 이상이다. 구간을 초로 바꾸는 일은 화면이 한다.
+// D1 에 쌓지 않는다. 화면의 기간·광고만 insights 한 번(level=ad, ad.id 필터)으로 받고 캐시에 둔다.
+const VIDEO_CURVE_MAX_IDS = 25;
+const VIDEO_CURVE_POINTS = 22;
+const VIDEO_CURVE_TIMEOUT_MS = 10000;
+// 지표는 하루 한 번(04:00) 동기화되므로 지난 기간은 6시간, 오늘이 들어간 기간은 30분 동안 다시 묻지 않는다
+const VIDEO_CURVE_TTL_S = 6 * 60 * 60;
+const VIDEO_CURVE_TODAY_TTL_S = 30 * 60;
+// 받아오지 못한 경우도 기억한다. 없으면 화면을 열 때마다 같은 실패를 되풀이한다
+const VIDEO_CURVE_FAIL_TTL_S = 10 * 60;
+
+export function parseVideoCurve(row) {
+  const list = Array.isArray(row?.video_play_curve_actions) ? row.video_play_curve_actions : [];
+  const action = list.find((a) => a?.action_type === "video_view") || list[0];
+  const values = Array.isArray(action?.value) ? action.value.slice(0, VIDEO_CURVE_POINTS) : [];
+  const curve = values.map((v) => Math.max(0, Math.min(100, Math.round(Number(v) || 0))));
+  return curve.length >= 2 && curve.slice(1).some((v) => v > 0) ? curve : null;
+}
+
+async function getVideoCurves(request, env) {
+  const url = new URL(request.url);
+  const range = resolveRangeFromQuery(url);
+  const period = { startDate: range.startDate, endDate: range.endDate };
+  const ids = [
+    ...new Set(
+      (url.searchParams.get("ids") || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => /^\d{1,32}$/.test(s)),
+    ),
+  ]
+    .sort()
+    .slice(0, VIDEO_CURVE_MAX_IDS);
+  if (!ids.length) return jsonOk({ range: period, curves: {} });
+
+  const ns = `meta-video-curves:v1:${period.startDate}:${period.endDate}:${ids.join(",")}`;
+  const cached = await edgeCacheGet(ns);
+  if (cached) return jsonOk(cached);
+
+  const token = String(env.META_AD_ACCESS_TOKEN || "").trim();
+  const accountId = String(env.META_AD_ACCOUNT_ID || "").trim().replace(/^act_/, "");
+  if (!token || !accountId) return jsonError(500, "Server misconfigured");
+
+  let body;
+  try {
+    const params = new URLSearchParams({
+      level: "ad",
+      fields: "ad_id,video_play_curve_actions",
+      time_range: JSON.stringify({ since: period.startDate, until: period.endDate }),
+      filtering: JSON.stringify([{ field: "ad.id", operator: "IN", value: ids }]),
+      // 광고 하나에 한 줄이라 상한(25)보다 크게 두면 다음 쪽을 부를 일이 없다
+      limit: "50",
+      access_token: token,
+    });
+    const res = await fetch(
+      `https://graph.facebook.com/${META_API_VERSION}/act_${accountId}/insights?${params}`,
+      { redirect: "manual", signal: AbortSignal.timeout(VIDEO_CURVE_TIMEOUT_MS) },
+    );
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !Array.isArray(data?.data)) throw new Error(`graph_http_${res.status}`);
+    const wanted = new Set(ids);
+    const curves = {};
+    for (const row of data.data) {
+      const id = String(row?.ad_id || "");
+      const curve = parseVideoCurve(row);
+      if (wanted.has(id) && curve) curves[id] = curve;
+    }
+    body = { range: period, curves };
+    await edgeCachePut(
+      ns,
+      body,
+      period.endDate >= kstToday() ? VIDEO_CURVE_TODAY_TTL_S : VIDEO_CURVE_TTL_S,
+    );
+  } catch {
+    body = { range: period, curves: {}, unavailable: true };
+    await edgeCachePut(ns, body, VIDEO_CURVE_FAIL_TTL_S);
+  }
+  return jsonOk(body);
 }
 
 // 영상 길이를 채운다.

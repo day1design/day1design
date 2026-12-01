@@ -1,4 +1,4 @@
-import { budgetBandIndex, readBudget, spaceSizePyeong } from "./estimate-budget.js";
+import { readBudget, spaceSizePyeong } from "./estimate-budget.js";
 
 const MAX_WINDOW_DAYS = 366;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -243,16 +243,20 @@ function budgetCounts(rows) {
     const count = Math.max(0, Math.floor(Number(row.count) || 0));
     if (!count) continue;
     const stored = finite(row.EstimateAmount);
-    let band = -1;
-    if (stored !== null && stored > 0) band = budgetBandIndex(stored / 10000);
+    // 이 통계의 3천·5천·7천만원 경계는 관리자 예산 구간(신청서 선택지)과 따로 간다.
+    let amount = null;
+    let upper = false;
+    if (stored !== null && stored > 0) amount = stored / 10000;
     else if (Number(row.budget_has_label) > 0) {
       const read = readBudget(String(row.budget_text ?? ""), { area: spaceSizePyeong(row.space_size) });
-      band = budgetBandIndex(read.amount, read.upper);
+      amount = read.amount;
+      upper = read.upper;
     }
-    if (band < 0) counts.unknown += count;
-    else if (band === 0) counts.below_30m += count;
-    else if (band === 1) counts.from_30m_to_50m += count;
-    else if (band === 2) counts.from_50m_to_70m += count;
+    const under = (limit) => (upper ? amount <= limit : amount < limit);
+    if (amount === null) counts.unknown += count;
+    else if (under(3000)) counts.below_30m += count;
+    else if (under(5000)) counts.from_30m_to_50m += count;
+    else if (under(7000)) counts.from_50m_to_70m += count;
     else counts.from_70m += count;
   }
   return counts;

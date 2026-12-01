@@ -1,0 +1,32 @@
+/* 광고 썸네일 크게 보기 (Meta 광고·Naver 광고 공용, thumb-peek.js) */
+/* 원본 비율을 지킨다. 세로 영상(9:16)은 높이로, 가로 소재는 너비로 맞춰 화면 밖으로 나가지 않게 한다 */
+.thumb-peek {
+  inset: auto;
+  margin: 0;
+  padding: 6px;
+  border: 1px solid var(--c-border, #e5e7eb);
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 12px 32px rgba(17, 24, 39, 0.18);
+  overflow: hidden;
+}
+.thumb-peek img {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: min(360px, calc(100vw - 32px));
+  max-height: min(520px, calc(100vh - 32px));
+  border-radius: 6px;
+}
+/* 이미지를 받는 동안은 자리만 잡아 둔다 */
+.thumb-peek.is-loading {
+  width: 160px;
+  height: 160px;
+  background: #f3f4f6;
+}
+.thumb-peek.is-loading img {
+  visibility: hidden;
+}
+[data-peek] {
+  cursor: zoom-in;
+}

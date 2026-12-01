@@ -1,7 +1,14 @@
 import { jsonOk, jsonError } from "../lib/response.js";
 import { verifyAdmin } from "../lib/auth.js";
 import { createServices } from "../lib/services.js";
-import { sendNcpSens } from "../lib/sens.js";
+import {
+  sendNcpSens,
+  buildCustomerSms,
+  CUSTOMER_SMS_SUBJECT,
+  utf8ByteLength,
+  pickSmsType,
+} from "../lib/sens.js";
+import { edgeCacheGet, edgeCachePut } from "../lib/edge-cache.js";
 import { clientIP } from "../lib/security.js";
 import { notifyTelegram } from "../lib/telegram.js";
 
@@ -9,6 +16,28 @@ const TEMPLATE_NAME_MAX = 60;
 const TEMPLATE_SUBJECT_MAX = 40; // LMS subject 40자 제한
 const TEMPLATE_CONTENT_MAX = 2000; // LMS 본문 안전 상한 (NCP 공식 2000byte)
 const LOG_LIST_LIMIT = 200;
+
+// ─── 자동 발송 문구(읽기 전용) ───
+// 접수확인 문자 3종을 실제 발송 코드(sens.js buildCustomerSms)로 만들어 그대로 보여 준다.
+// 관리자 화면에 문구를 따로 두지 않는다(두 벌이 되면 어긋난다). 관리자가 고쳐도 발송 문구는 바뀌지 않는다.
+// 최근 발송 기록은 IntakeEvents(접수 1건당 1행, Channel + Steps.lms)에서 센다.
+// 홈페이지 자동 문자는 SmsLogs 에 남지 않고, Meta 2종은 SmsLogs 에서 채널이 구분되지 않기 때문이다.
+export const AUTO_TEMPLATES = [
+  { channel: "homepage", label: "홈페이지 견적문의" },
+  { channel: "instagram", label: "인스타그램 상담 양식" },
+  { channel: "facebook", label: "페이스북 상담 양식" },
+];
+export const AUTO_STATS_DAYS = 30;
+const AUTO_STATS_TTL = 300; // 발송 기록만 5분 캐시. 문구는 요청마다 빌더로 만든다(배포 즉시 반영)
+const AUTO_STATS_CACHE = "sms-auto-stats:v1";
+
+// idx_intakeevents_at 범위(최근 30일)만 읽는다. GROUP BY 없이 한 행으로 모아 임시 정렬이 없다.
+export const AUTO_STATS_SQL = `SELECT ${AUTO_TEMPLATES.map(
+  ({ channel: c }) =>
+    `COALESCE(SUM(CASE WHEN Channel = '${c}' THEN 1 ELSE 0 END), 0) AS ${c}Sent, MAX(CASE WHEN Channel = '${c}' THEN At END) AS ${c}Last`,
+).join(", ")}
+  FROM IntakeEvents
+ WHERE At >= ? AND Steps LIKE '%"lms":"ok"%'`;
 
 function nowIso() {
   return new Date().toISOString();
@@ -62,6 +91,12 @@ export async function handleSms(
       return updateTemplate(request, services, id);
     if (request.method === "DELETE") return deleteTemplate(services, id);
     return jsonError(405, "Method Not Allowed");
+  }
+
+  // ─── 자동 발송 문구(접수확인 3종, 읽기 전용) ───
+  if (path === "/auto-templates") {
+    if (request.method !== "GET") return jsonError(405, "Method Not Allowed");
+    return listAutoTemplates(env, ctx);
   }
 
   // ─── 발송 이력 ───
@@ -140,17 +175,62 @@ async function deleteTemplate(services, id) {
   return jsonOk({ deleted: true, id });
 }
 
+// ─── 자동 발송 문구 ───────────────────────────────────────────────
+
+export async function loadAutoStats(env, ctx, now = Date.now()) {
+  const cached = await edgeCacheGet(AUTO_STATS_CACHE);
+  if (cached) return cached;
+  try {
+    const since = new Date(now - AUTO_STATS_DAYS * 86400000).toISOString();
+    const row = await env.DB.prepare(AUTO_STATS_SQL).bind(since).first();
+    const stats = Object.fromEntries(
+      AUTO_TEMPLATES.map(({ channel: c }) => [
+        c,
+        {
+          sent: Number(row?.[`${c}Sent`]) || 0,
+          lastSentAt: row?.[`${c}Last`] || null,
+        },
+      ]),
+    );
+    await edgeCachePut(AUTO_STATS_CACHE, stats, AUTO_STATS_TTL, ctx);
+    return stats;
+  } catch {
+    return null; // 기록 조회가 실패해도 문구는 보여 준다
+  }
+}
+
+async function listAutoTemplates(env, ctx) {
+  const stats = await loadAutoStats(env, ctx);
+  return jsonOk({
+    days: AUTO_STATS_DAYS,
+    records: AUTO_TEMPLATES.map(({ channel, label }) => {
+      const content = buildCustomerSms(channel);
+      return {
+        channel,
+        label,
+        Subject: CUSTOMER_SMS_SUBJECT,
+        Content: content,
+        bytes: utf8ByteLength(content),
+        smsType: pickSmsType(content),
+        recent: stats?.[channel] || null,
+      };
+    }),
+  });
+}
+
 // ─── 발송 이력 ───────────────────────────────────────────────────
 
 async function listLogs(env, services, url) {
   const estimateId = url.searchParams.get("estimateId");
   const where = estimateId ? { EstimateId: estimateId } : undefined;
-  const records = await services.smsLogs.listAll({
+  // 전부 읽고 자르던 것을 최근 200건만 읽게 한다(idx_sms_logs_sent_at · idx_sms_logs_estimate).
+  const { records = [] } = await services.smsLogs.list({
     where,
     sort: [{ field: "SentAt", direction: "desc" }],
+    limit: LOG_LIST_LIMIT,
   });
   return jsonOk({
-    records: records.slice(0, LOG_LIST_LIMIT).map((r) => ({
+    records: records.map((r) => ({
       id: r.id,
       ...r.fields,
     })),

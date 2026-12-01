@@ -3,7 +3,7 @@ import { BUDGET_RULE_VERSION, budgetTextOf, estimateBudget, parseBudget } from '
 // 예산 해석 규칙은 estimate-budget.js 한 곳에 있다. 기존 호출부를 위해 다시 내보낸다.
 export { budgetTextOf, parseBudget };
 
-// band 0~5 는 BUDGET_BANDS, 6 은 '미기재·분류 불가'. 직원이 고객카드에 직접 넣은
+// band 0~4 는 BUDGET_BANDS(5 는 옛 6구간 시절 칸이라 비어 있다), 6 은 '미기재·분류 불가'. 직원이 고객카드에 직접 넣은
 // 금액(EstimateAmount)이 있으면 그 값으로 센다.
 export function normalizeKpiBudget(row) {
   const budget = estimateBudget(row);

@@ -29,7 +29,7 @@ test('saved business data is prepared in bounded resumable pages, preserving emp
  for(let i=0;i<6;i++){const result=await runAdminKpiBatch(env,{now});assert.notEqual(result.status,'failed');assert((result.processed||0)<=100);if(result.status==='complete'){complete=true;break;}}
  assert(complete);
  const metrics=Object.fromEntries(env.db.prepare('SELECT metric,value FROM AdminKpiDaily').all().map(r=>[r.metric,r.value]));
- assert.equal(metrics.inquiries,205);assert.equal(metrics.organic,205);assert.equal(metrics.budget2,205);
+ assert.equal(metrics.inquiries,205);assert.equal(metrics.organic,205);assert.equal(metrics.budget0,205);
  assert.equal(metrics.meetings,0);assert.equal(metrics.contracts,0);
  assert.equal(env.db.prepare('SELECT count(*) n FROM AdminKpiNormalized').get().n,205);
  const plan=env.db.prepare(`EXPLAIN QUERY PLAN SELECT id FROM Estimates INDEXED BY idx_admin_kpi_estimate_intake WHERE CrmTenantId=? AND SubmittedAt>=? AND SubmittedAt<? AND (SubmittedAt,id)>(?,?) ORDER BY SubmittedAt,id LIMIT ?`).all('day1design','2026-09-08','2026-09-10','2026-09-08','',101);
@@ -108,7 +108,7 @@ test('revision change mid-recount restarts the day instead of failing, without m
  assert.equal(result.status,'complete');
  assert.deepEqual({...env.db.prepare("SELECT status,attempts,error_code FROM AdminKpiJobs WHERE kind='business'").get()},{status:'complete',attempts:1,error_code:''});
  const get=k=>env.db.prepare('SELECT value FROM AdminKpiDaily WHERE metric=?').get(k).value;
- assert.equal(get('inquiries'),3,'counted once, not mixed with the first pass');assert.equal(get('budget2'),3);
+ assert.equal(get('inquiries'),3,'counted once, not mixed with the first pass');assert.equal(get('budget0'),3);
 });
 test('a recount whose source keeps changing waits for the next tick and fails only after the restart limit',async()=>{
  const env=fixture();await enqueueAdminKpiBatch(env.DB,{kind:'business',startDate:'2026-09-09',now});
@@ -273,14 +273,14 @@ test('a newer budget rule moves old-rule budget counts without hiding any KPI da
  const env=staleBudgetFixture();
  await runAdminKpiBatch(env,{now});
  assert.equal(env.db.prepare('SELECT count(*) n FROM AdminKpiDirtyDays').get().n,0,'no day is hidden from the KPI page');
- assert.deepEqual(budgetDaily(env,'2026-08-01'),{budget2:1,budget6:1},'6-7천 moves from unrecorded to 5~7천');
+ assert.deepEqual(budgetDaily(env,'2026-08-01'),{budget0:1,budget6:1},'6-7천 moves from unrecorded to 7천만원 미만');
  assert.deepEqual(budgetDaily(env,'2026-08-02'),{budget0:1},'3천만원 미만 moves to the lowest band');
  const versions=Object.fromEntries(env.db.prepare(`SELECT estimate_id,classification_version v,budget_band b FROM AdminKpiNormalized WHERE tenant_id='day1design'`).all().map(r=>[r.estimate_id,[r.v,r.b]]));
- assert.deepEqual(versions,{'old-a':[2,2],'old-b':[2,6],'old-c':[2,0],draft:[2,6],gone:[2,6],new:[2,2]},'drafts and deleted rows only get the new version');
+ assert.deepEqual(versions,{'old-a':[3,0],'old-b':[3,6],'old-c':[3,0],draft:[3,6],gone:[3,6],new:[3,2]},'drafts and deleted rows only get the new version');
  assert.equal(env.db.prepare(`SELECT version FROM CrmDataRevisions WHERE tenant_id='day1design'`).get().version,1,'KPI cache revision advances');
  assert.equal(env.db.prepare(`SELECT count(*) n FROM AdminKpiRuleVersions`).get().n,0,'version is recorded only after nothing is left');
  await runAdminKpiBatch(env,{now});
- assert.equal(env.db.prepare(`SELECT version FROM AdminKpiRuleVersions WHERE tenant_id='day1design' AND rule='budget'`).get().version,2);
+ assert.equal(env.db.prepare(`SELECT version FROM AdminKpiRuleVersions WHERE tenant_id='day1design' AND rule='budget'`).get().version,3);
  const before=env.queries.length;
  await runAdminKpiBatch(env,{now});
  assert(!env.queries.slice(before).some(sql=>/FROM AdminKpiNormalized n LEFT JOIN/.test(sql)),'no rescan after the version is recorded');
@@ -293,7 +293,7 @@ test('budget refresh waits while a business recount is queued and skips days alr
  assert.deepEqual(budgetDaily(env,'2026-08-01'),{budget6:2},'untouched while a recount is pending');
  env.db.exec(`DELETE FROM AdminKpiJobs; INSERT INTO AdminKpiDirtyDays(tenant_id,day,source,revision) VALUES('day1design','2026-08-02','business',0)`);
  await runAdminKpiBatch(env,{now:new Date('2026-08-01T00:00:00.000Z')});
- assert.deepEqual(budgetDaily(env,'2026-08-01'),{budget2:1,budget6:1});
+ assert.deepEqual(budgetDaily(env,'2026-08-01'),{budget0:1,budget6:1});
  assert.equal(env.db.prepare(`SELECT classification_version v FROM AdminKpiNormalized WHERE estimate_id='old-c'`).get().v,1,'a day waiting for recount is left to that recount');
 });
 
@@ -312,6 +312,6 @@ test('budget typed into the customer card is counted by the KPI batch',async()=>
  await enqueueAdminKpiBatch(env.DB,{kind:'business',startDate:'2026-09-09',now});
  for(let i=0;i<6;i++){const r=await runAdminKpiBatch(env,{now});if(r.status==='complete')break;}
  const get=k=>env.db.prepare('SELECT value FROM AdminKpiDaily WHERE metric=?').get(k).value;
- assert.equal(get('budget3'),2);assert.equal(get('budget6'),1);
+ assert.equal(get('budget1'),2);assert.equal(get('budget6'),1);
  assert.equal(env.db.prepare(`SELECT budget_reason FROM AdminKpiNormalized WHERE estimate_id='m'`).get().budget_reason,'manual');
 });

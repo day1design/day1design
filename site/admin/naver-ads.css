@@ -379,6 +379,19 @@
   gap: 8px;
   min-width: 0;
 }
+/* 썸네일 크게 보기 버튼 (thumb-peek) */
+.nads-thumb-btn {
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  line-height: 0;
+}
+.nads-thumb-btn:focus-visible {
+  outline: 2px solid var(--nads-gfa);
+  outline-offset: 2px;
+}
 .nads-thumb {
   flex: 0 0 auto;
   width: 40px;
