@@ -151,3 +151,34 @@ test("KPI and meeting dashboard routes retain administrator origin boundaries", 
     assert.equal(authorizeRequest(request(), env).ok, false);
   }
 });
+
+test("[가드] 문자 API 는 전부 관리자 화면 출처만 받는다(발송·이력·템플릿·자동 문구)", () => {
+  const routes = [
+    ["/api/sms", "GET"],
+    ["/api/sms", "POST"],
+    ["/api/sms/rec123/x", "PATCH"],
+    ["/api/sms/logs", "GET"],
+    ["/api/sms/send", "POST"],
+    ["/api/sms/auto-templates", "GET"],
+  ];
+  for (const [path, method] of routes) {
+    assert.equal(classifyAccess(new Request(`https://api.example.test${path}`, { method })).role, "admin", `${method} ${path}`);
+    const fromSite = authorizeRequest(
+      new Request(`https://api.example.test${path}`, { method, headers: { origin: "https://day1design.co.kr" } }),
+      env,
+    );
+    assert.equal(fromSite.ok, false, `홈페이지 출처 ${method} ${path}`);
+    assert.equal(fromSite.code, "admin_origin_required");
+    const fromAdmin = authorizeRequest(
+      new Request(`https://api.example.test${path}`, { method, headers: { origin: "https://admin.day1design.co.kr" } }),
+      env,
+    );
+    assert.equal(fromAdmin.ok, true, `관리자 출처 ${method} ${path}`);
+  }
+  // Vercel 다시쓰기(같은 출처라 Origin 없음, x-forwarded-host 로 관리자 호스트)도 통과한다
+  const viaRewrite = authorizeRequest(
+    new Request("https://api.example.test/api/sms/logs", { headers: { "x-forwarded-host": "admin.day1design.co.kr" } }),
+    env,
+  );
+  assert.equal(viaRewrite.ok, true);
+});

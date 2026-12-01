@@ -4,15 +4,16 @@
 //   POST   /api/estimates/:id/memos        → 새 메모 추가
 //   PATCH  /api/estimates/:id/memos/:mid   → 메모 수정
 //   DELETE /api/estimates/:id/memos/:mid   → 메모 삭제
-//   GET    /api/estimates/:id/history      → 동일 phone 기준 과거 접수 회차
+//   GET    /api/estimates/:id/history      → 같은 연락처·이메일 접수 회차(목록 색인에서 찾는다)
 
 import { jsonOk, jsonError } from "../lib/response.js";
 import { verifyAdmin } from "../lib/auth.js";
 import { createServices } from "../lib/services.js";
-
-function normalizePhone(s) {
-  return String(s || "").replace(/\D/g, "");
-}
+import {
+  historyFromIndex,
+  loadEstimateIndex,
+  readListVersion,
+} from "../lib/estimate-list.js";
 
 // -- memos ----------------------------------------------------
 
@@ -120,69 +121,34 @@ async function deleteMemo(env, memoId, services) {
 
 // -- history (회차 조회) --------------------------------------
 
+// 예전에는 상세를 열 때마다 접수 전체를 모든 항목째 읽어(최대 5000행) 같은 고객을 찾았다.
+// 이제 상담신청 목록이 쓰는 요약 색인(버전 키 엣지 캐시)에서 찾는다. 데이터가 그대로면 D1 은 버전 한 행만 읽는다.
+// 색인은 「작성중」을 빼므로 작성중 건은 회차에 넣지 않는다(사용자 결정 2026-12-01 "니 추천안으로").
+async function loadCurrentIndex(env, ctx) {
+  return loadEstimateIndex(env, ctx, await readListVersion(env.DB));
+}
+
 export async function handleHistory(
   request,
   env,
   ctx,
   estimateId,
   services = createServices(env),
+  loadIndex = loadCurrentIndex,
 ) {
   if (!(await verifyAdmin(request, env))) return jsonError(401, "Unauthorized");
 
-  // 현재 레코드 → phone 추출
-  let current;
-  try {
-    current = await services.estimates.get(estimateId);
-  } catch (e) {
-    if (e.notFound) return jsonError(404, "Estimate not found");
-    throw e;
+  const index = await loadIndex(env, ctx);
+  // 색인에 없는 접수(작성중 등)를 열었을 때만 그 한 건을 읽어 연락처·이메일을 얻는다
+  let current = null;
+  if (!index.entries.some((e) => e.id === estimateId)) {
+    try {
+      const rec = await services.estimates.get(estimateId);
+      current = { Phone: rec.fields.Phone, Email: rec.fields.Email };
+    } catch (e) {
+      if (e.notFound) return jsonError(404, "Estimate not found");
+      throw e;
+    }
   }
-  const myPhoneDigits = normalizePhone(current.fields.Phone);
-  const myEmail = String(current.fields.Email || "")
-    .trim()
-    .toLowerCase();
-
-  if (!myPhoneDigits && !myEmail) {
-    return jsonOk({ sessionNo: 1, previous: [] });
-  }
-
-  // 동일 고객 후보군 조회 (단순 equality 비교용으로 전부 로드 후 JS 필터)
-  const all = await services.estimates.listAll({
-    sort: [{ field: "SubmittedAt", direction: "asc" }],
-  });
-
-  const matched = all.filter((r) => {
-    const p = normalizePhone(r.fields.Phone);
-    const e = String(r.fields.Email || "")
-      .trim()
-      .toLowerCase();
-    if (myPhoneDigits && p && p === myPhoneDigits) return true;
-    if (myEmail && e && e === myEmail) return true;
-    return false;
-  });
-
-  const sessionNo =
-    matched.findIndex((r) => r.id === estimateId) + 1 || matched.length;
-
-  const previous = matched
-    .filter((r) => r.id !== estimateId)
-    .map((r) => ({
-      id: r.id,
-      submittedAt: r.fields.SubmittedAt || "",
-      source: r.fields.Source || "homepage",
-      status: r.fields.Status || "",
-      branch: r.fields.Branch || "",
-      spaceType: r.fields.SpaceType || "",
-      spaceSize: r.fields.SpaceSize || "",
-    }))
-    .sort((a, b) => (a.submittedAt < b.submittedAt ? 1 : -1)); // 최신이 위
-
-  const prevLatest = previous[0] || null;
-
-  return jsonOk({
-    sessionNo,
-    total: matched.length,
-    previous,
-    previousLatest: prevLatest,
-  });
+  return jsonOk(historyFromIndex(index, estimateId, current));
 }

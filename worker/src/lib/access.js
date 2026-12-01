@@ -127,8 +127,11 @@ export function classifyAccess(request, opts = {}) {
     return { role: "admin", method, path };
   }
 
-  // 문자발송 「자동 발송 문구」(접수확인 3종 읽기 전용). 라우트는 index.js 의 /api/sms 분기, 인증은 sms.js
-  if (path === "/api/sms/auto-templates") {
+  // 문자발송 전체(템플릿·발송 이력·발송·자동 발송 문구). 라우트는 index.js 의 /api/sms 분기, 인증은 sms.js.
+  // 문자 발송은 비용이 들고 고객에게 바로 나가므로 다른 관리자 기능처럼 관리자 화면 출처만 받는다.
+  // 예전에는 auto-templates 만 여기 있고 나머지는 unknown(홈페이지 출처도 통과, 로그인 검사만)이었다(2026-12-01).
+  // 부르는 곳은 관리자 sms.js·estimates.js 뿐이다(모바일 앱은 /api/mobile, 봇은 쓰지 않음).
+  if (path.startsWith("/api/sms")) {
     return { role: "admin", method, path };
   }
 

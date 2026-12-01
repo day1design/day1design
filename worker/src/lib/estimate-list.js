@@ -400,6 +400,56 @@ export function findEstimateByPhone(index, phone) {
   return e ? { id: e.id, Name: e.Name, SubmittedAt: e.SubmittedAt } : null;
 }
 
+// 상세 「N회 접수」(GET /api/estimates/:id/history): 연락처 숫자가 같거나 이메일이 같은 접수를 오래된 순으로 센다.
+// 예전 memos.js 가 접수 전체에서 하던 비교식·응답 모양 그대로다. current 는 색인에 없는 접수를 열었을 때의 Phone·Email.
+function historyOrder(a, b) {
+  const sa = String(a.SubmittedAt ?? "");
+  const sb = String(b.SubmittedAt ?? "");
+  if (sa !== sb) return sa < sb ? -1 : 1;
+  const ia = String(a.id ?? "");
+  const ib = String(b.id ?? "");
+  return ia === ib ? 0 : ia < ib ? -1 : 1;
+}
+
+export function historyFromIndex(index, estimateId, current = null) {
+  const me = current || index.entries.find((e) => e.id === estimateId) || {};
+  const phone = String(me.Phone || "").replace(/\D/g, "");
+  const email = String(me.Email || "")
+    .trim()
+    .toLowerCase();
+  if (!phone && !email) return { sessionNo: 1, previous: [] };
+
+  const matched = index.entries
+    .filter((e) => {
+      if (phone && e._pd === phone) return true;
+      const em = String(e.Email || "")
+        .trim()
+        .toLowerCase();
+      return Boolean(email && em && em === email);
+    })
+    .sort(historyOrder);
+  const sessionNo =
+    matched.findIndex((e) => e.id === estimateId) + 1 || matched.length;
+  const previous = matched
+    .filter((e) => e.id !== estimateId)
+    .map((e) => ({
+      id: e.id,
+      submittedAt: e.SubmittedAt || "",
+      source: e.Source || "homepage",
+      status: e.Status || "",
+      branch: e.Branch || "",
+      spaceType: e.SpaceType || "",
+      spaceSize: e.SpaceSize || "",
+    }))
+    .sort((a, b) => (a.submittedAt < b.submittedAt ? 1 : -1)); // 최신이 위
+  return {
+    sessionNo,
+    total: matched.length,
+    previous,
+    previousLatest: previous[0] || null,
+  };
+}
+
 // ── 엑셀(CSV): 관리자 화면 exportFilteredCsv 를 그대로 옮겼다(열·순서·형식이 바이트까지 같아야 한다) ──
 const EXPORT_AD_SOURCES = new Set([
   "meta",

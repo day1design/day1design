@@ -6,6 +6,7 @@ import vm from "node:vm";
 
 import { sign as signJwt } from "../src/lib/jwt.js";
 import { handleEstimates } from "../src/routes/estimates.js";
+import { handleHistory } from "../src/routes/memos.js";
 import {
   EXPORT_R2_KEY,
   PAGE_LIMIT_MAX,
@@ -15,6 +16,7 @@ import {
   estimateListStats,
   exportFromMaterial,
   findEstimateByPhone,
+  historyFromIndex,
   isSlugLead,
   parseListParams,
   queryEstimatePage,
@@ -466,3 +468,75 @@ function clientChannelRules() {
   ].join(";\n");
   return vm.runInNewContext(`${code};\n({ SOURCE_LABEL_MAP, sourceKey, sourceLabelDetailed, isSlugLead })`);
 }
+
+// ── 상세 「N회 접수」(GET /api/estimates/:id/history) ──
+// 예전에는 상세를 열 때마다 접수 전체를 모든 항목째 읽었다. 이제 목록 색인에서 같은 비교식으로 찾는다.
+// 작성중은 색인에 없으므로 회차에 넣지 않는다(사용자 결정 2026-12-01).
+const HISTORY_ROWS = [
+  ...ROWS,
+  // 김하나(1)·박셋(3)과 연락처 숫자가 같은 작성중 → 회차에 넣지 않는다
+  { id: "recAAAAAAAAAAAAA9", Name: "김하나", Phone: "010 1111 2222", Source: "homepage", Status: "작성중", SubmittedAt: "2026-11-25T01:00:00.000Z", Detail: "", Address: "" },
+  // 정다섯(6)과 이메일만 같은 접수(대소문자·공백 무시)
+  { id: "recAAAAAAAAAAAAAB", Name: "정다섯", Phone: "010-4444-0000", Email: " FIVE@example.com ", Source: "meta", Status: "접수대기", SubmittedAt: "2026-11-12T03:00:00.000Z", Detail: "", Branch: "판교점", SpaceType: "아파트", SpaceSize: "34평", Address: "" },
+  // 연락처·이메일 모두 없음
+  { id: "recAAAAAAAAAAAAAC", Name: "무연락", Phone: "", Email: "", Source: "manual", Status: "접수대기", SubmittedAt: "2026-11-02T03:00:00.000Z", Detail: "", Address: "" },
+];
+
+test("[가드] 회차: 연락처 숫자 또는 이메일이 같은 접수를 오래된 순으로 세고, 작성중은 넣지 않는다", () => {
+  const idx = buildEstimateIndex(HISTORY_ROWS, { now: Date.parse("2026-12-01T00:00:00Z") });
+  const one = historyFromIndex(idx, "recAAAAAAAAAAAAA1");
+  assert.equal(one.sessionNo, 2);
+  assert.equal(one.total, 2);
+  assert.deepEqual(one.previous.map((p) => p.id), ["recAAAAAAAAAAAAA3"]);
+  assert.equal(one.previousLatest.id, "recAAAAAAAAAAAAA3");
+  assert.deepEqual(Object.keys(one.previous[0]).sort(), ["branch", "id", "source", "spaceSize", "spaceType", "status", "submittedAt"]);
+  assert.equal(historyFromIndex(idx, "recAAAAAAAAAAAAA3").sessionNo, 1);
+
+  const byEmail = historyFromIndex(idx, "recAAAAAAAAAAAAAB");
+  assert.equal(byEmail.sessionNo, 2);
+  assert.deepEqual(byEmail.previous.map((p) => p.id), ["recAAAAAAAAAAAAA6"]);
+
+  assert.deepEqual(historyFromIndex(idx, "recAAAAAAAAAAAAAC"), { sessionNo: 1, previous: [] });
+  // 색인에 없는 작성중을 열면 그 건의 연락처로 찾고, 자기 회차는 예전처럼 같은 고객 접수 수다
+  const draft = historyFromIndex(idx, "recAAAAAAAAAAAAA9", { Phone: "010 1111 2222", Email: "" });
+  assert.equal(draft.total, 2);
+  assert.equal(draft.sessionNo, 2);
+});
+
+test("[가드] 회차 조회는 관리자 인증 아래이고, 색인이 있으면 D1 은 버전 한 행만 읽는다", async () => {
+  const env = { DB: fixture(HISTORY_ROWS), JWT_SECRET: ENV_SECRET };
+  const jwt = await signJwt({ sub: "admin" }, ENV_SECRET, 3600);
+  const history = async (id, auth = true) => {
+    const tasks = [];
+    const before = env.DB.log.queries;
+    const res = await handleHistory(
+      new Request(`https://api.example.test/api/estimates/${id}/history`, {
+        headers: auth ? { cookie: `day1_admin=${encodeURIComponent(jwt)}` } : {},
+      }),
+      env,
+      { waitUntil: (t) => tasks.push(t) },
+      id,
+    );
+    await Promise.all(tasks);
+    return { status: res.status, data: await res.json().catch(() => null), queries: env.DB.log.queries - before };
+  };
+  const denied = await history("recAAAAAAAAAAAAA1", false);
+  assert.equal(denied.status, 401);
+  assert.equal(denied.queries, 0);
+
+  const first = await history("recAAAAAAAAAAAAA1");
+  assert.equal(first.status, 200);
+  assert.equal(first.data.sessionNo, 2);
+  assert.equal(first.queries, 2); // 버전 1건 + 색인 1회
+  const again = await history("recAAAAAAAAAAAAA3");
+  assert.equal(again.data.sessionNo, 1);
+  assert.equal(again.queries, 1); // 버전 1건만(색인은 캐시)
+  // 접수 전체를 모든 항목째 읽는 쿼리가 없다
+  assert.ok(!env.DB.log.sql.some((s) => /SELECT \* FROM Estimates(?! WHERE)/.test(s)));
+
+  const draft = await history("recAAAAAAAAAAAAA9");
+  assert.equal(draft.status, 200);
+  assert.equal(draft.data.total, 2);
+  assert.equal(draft.queries, 2); // 버전 1건 + 그 한 건
+  assert.equal((await history("recZZZZZZZZZZZZZZ")).status, 404);
+});
