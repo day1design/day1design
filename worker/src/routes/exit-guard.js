@@ -14,6 +14,7 @@ import {
   safeInflowApp,
 } from "../lib/security.js";
 import { generateId } from "../lib/d1.js";
+import { edgeCacheGet, edgeCachePut } from "../lib/edge-cache.js";
 import {
   safePage,
   safeStr,
@@ -39,6 +40,9 @@ const EVENT_TYPES = new Set([
 
 // 붙잡힌 것으로 세는 결과. 폼까지 갔거나, 닫고도 사이트에 남은 경우다.
 const HELD_TYPES = ["submit", "form_view", "stayed"];
+
+// 통계는 유입통계 화면을 열 때마다 불린다. 기간별로 10분 동안 같은 답을 돌려준다.
+const STATS_CACHE_TTL = 600;
 
 async function guardRateLimit(ip) {
   const cache = caches.default;
@@ -67,7 +71,7 @@ export async function handleExitGuard(request, env, ctx) {
   if (path === "/stats" && request.method === "GET") {
     if (!(await verifyAdmin(request, env)))
       return jsonError(401, "Unauthorized");
-    return stats(request, env);
+    return stats(request, env, ctx);
   }
   return jsonError(404, "Not found");
 }
@@ -148,12 +152,15 @@ async function trackEvents(request, env, ctx) {
   return jsonOk({ stored: rows.length });
 }
 
-async function stats(request, env) {
+async function stats(request, env, ctx) {
   const url = new URL(request.url);
   const days = Math.min(
     365,
     Math.max(1, parseInt(url.searchParams.get("days"), 10) || 30),
   );
+  const cacheNs = `exit-guard:stats:v2:${days}`;
+  const cached = await edgeCacheGet(cacheNs);
+  if (cached) return jsonOk(cached);
   const sinceIso = new Date(Date.now() - days * 86400000).toISOString();
   const sinceDay = sinceIso.slice(0, 10);
 
@@ -190,6 +197,9 @@ async function stats(request, env) {
     ).bind(sinceDay),
     // 붙잡은 뒤 실제로 더 봤는가 — 노출 시각 이후 같은 세션의 page_view 수.
     // 이 수치가 "얼마나 방문이 유지됐는가" 의 직접 측정이다.
+    // EventType·IsBot 앞의 + 는 그 두 칸으로 색인을 고르지 말라는 표시다. 없으면 SQLite 가
+    // (IsBot, CreatedAt) 색인을 골라 세션마다 그 시각 뒤의 방문 기록 전체를 훑었다
+    // (2026-12-01 운영: 30일 조회 1회 1,045만 행 → 세션 색인 9,311행, 결과 같음).
     env.DB.prepare(
       `SELECT COUNT(*) AS held_sessions,
               SUM(after_views) AS after_views,
@@ -198,9 +208,9 @@ async function stats(request, env) {
            SELECT g.SessionId,
                   (SELECT COUNT(*) FROM HeatmapEvents h
                     WHERE h.SessionId = g.SessionId
-                      AND h.EventType = 'page_view'
-                      AND h.IsBot = 0
-                      AND h.CreatedAt > g.first_shown) AS after_views
+                      AND h.CreatedAt > g.first_shown
+                      AND +h.EventType = 'page_view'
+                      AND +h.IsBot = 0) AS after_views
              FROM (SELECT SessionId, MIN(CreatedAt) AS first_shown
                      FROM ExitGuardEvents
                     WHERE IsBot = 0 AND DayKey >= ? AND EventType = 'shown'
@@ -230,7 +240,7 @@ async function stats(request, env) {
   const completed = conv.completed || 0;
   const pending = conv.pending || 0;
 
-  return jsonOk({
+  const payload = {
     days,
     funnel: {
       shown,
@@ -266,5 +276,7 @@ async function stats(request, env) {
       shown: r.shown || 0,
       held: r.held || 0,
     })),
-  });
+  };
+  await edgeCachePut(cacheNs, payload, STATS_CACHE_TTL, ctx);
+  return jsonOk(payload);
 }

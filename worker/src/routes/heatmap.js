@@ -8,11 +8,19 @@ import {
 } from "../lib/security.js";
 import { generateId } from "../lib/d1.js";
 import { notifyInfra } from "../lib/telegram.js";
-import { buildAnalyticsRollupStatements } from "../lib/analytics-rollups.js";
+import {
+  buildAnalyticsRollupStatements,
+  kstKeysFromIso,
+} from "../lib/analytics-rollups.js";
 
 // 히트맵은 빈도가 높아 일반 폼 rate-limit(10/h)보다 관대
 const HEATMAP_RATE_LIMIT_PER_HOUR = 1000;
 const MAX_EVENTS_PER_REQUEST = 50;
+// 한 세션이 하루(KST)에 남길 수 있는 기록 수. 넘은 세션의 기록은 저장도 집계도 하지 않는다.
+// 집계는 요청마다 그 세션의 하루치를 다시 읽으므로, 상한이 없으면 읽는 양이 기록 수의
+// 제곱으로 는다. 2026-12-01 자동 클릭 세션 하나(10,619건)가 하루 2,170만 행을 읽게 했다.
+// 9~11월 정상 세션의 하루 최대는 1,249건이었다.
+const SESSION_DAY_EVENT_CAP = 2000;
 const MAX_D1_BOUND_PARAMETERS = 100;
 const HEATMAP_INSERT_COLUMN_COUNT = 25;
 const SOURCE_TENANT_ID = "day1design";
@@ -197,6 +205,28 @@ async function maybeAlertBotBurst(env, delta, sample) {
   } catch (_) {}
 }
 
+// 오늘 기록이 상한에 닿은 세션. 세션-일 집계 행을 기본 키로 한 줄씩만 읽는다.
+// 조회가 실패하면 막지 않는다(통계 기록이 방문을 막으면 안 된다).
+async function sessionsOverDailyCap(env, events, nowIso) {
+  const ids = Array.from(
+    new Set(events.filter((e) => !e.isBot && e.sessionId).map((e) => e.sessionId)),
+  );
+  if (!ids.length) return new Set();
+  try {
+    const { dayKey } = kstKeysFromIso(nowIso);
+    const res = await env.DB.prepare(
+      `SELECT SessionId FROM AnalyticsSessionDays
+        WHERE DayKey = ? AND SessionId IN (${ids.map(() => "?").join(",")})
+          AND EventCount >= ?`,
+    )
+      .bind(dayKey, ...ids, SESSION_DAY_EVENT_CAP)
+      .all();
+    return new Set((res?.results || []).map((r) => r.SessionId));
+  } catch {
+    return new Set();
+  }
+}
+
 async function persistAnalyticsRollups(env, events) {
   try {
     const statements = buildAnalyticsRollupStatements(env, events);
@@ -358,6 +388,20 @@ async function trackEvents(request, env, ctx) {
 
   if (rawRows.length === 0) return jsonOk({ accepted: 0 });
 
+  // rawRows[i] 와 rollupEvents[i] 는 같은 이벤트다
+  const overCap = await sessionsOverDailyCap(env, rollupEvents, nowIso);
+  if (overCap.size) {
+    const keep = rollupEvents.map((e) => e.isBot || !overCap.has(e.sessionId));
+    const keptRows = rawRows.filter((_, i) => keep[i]);
+    const keptEvents = rollupEvents.filter((_, i) => keep[i]);
+    rawRows.length = 0;
+    rawRows.push(...keptRows);
+    rollupEvents.length = 0;
+    rollupEvents.push(...keptEvents);
+    accepted = rawRows.length;
+    if (rawRows.length === 0) return jsonOk({ accepted: 0, capped: true });
+  }
+
   try {
     await env.DB.batch(buildHeatmapInsertStatements(env, rawRows));
   } catch (err) {
@@ -411,11 +455,10 @@ async function listEvents(request, env) {
     args.push(to);
   }
 
+  // 관리자 히트맵(admin/heatmap.js)은 이 6개 항목만 그린다. 예전에는 17개 항목을 보내
+  // PC·모바일 두 요청이 1.4MB였다.
   const sql = `
-    SELECT id, Page, EventType, Device, XPct, YPct, ScrollDepthPct,
-           PageW, PageH, ViewportW, ViewportH,
-           Country, Region, City, Referrer, UtmSource,
-           CreatedAt
+    SELECT EventType, XPct, YPct, ScrollDepthPct, PageW, PageH
     FROM HeatmapEvents
     ${where.length ? "WHERE " + where.join(" AND ") : ""}
     ORDER BY CreatedAt DESC

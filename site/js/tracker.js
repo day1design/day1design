@@ -192,9 +192,16 @@
   });
 
   // ─── 클릭 핸들러 ──────────────────────────────────────
+  // 한 번 연 페이지에서 보내는 클릭은 MAX_CLICKS_PER_PAGE 번까지만 보낸다.
+  // 2026-12-01 자동 클릭 프로그램이 /lp/all 한 화면에서 같은 지점을 5시간 동안
+  // 10,614번 눌러 요청 3,757건이 나갔다. 정상 방문자는 하루 최대 1,249번이었다.
+  var MAX_CLICKS_PER_PAGE = 1000;
+  var clickCount = 0;
   document.addEventListener(
     "click",
     function (e) {
+      if (clickCount >= MAX_CLICKS_PER_PAGE) return;
+      clickCount++;
       try {
         var pageW =
           document.documentElement.scrollWidth ||

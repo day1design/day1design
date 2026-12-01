@@ -350,3 +350,110 @@ test("a full 50-event request stays below the D1 query limit", async () => {
       .every((statement) => statement.args.length <= 100),
   );
 });
+
+// ── 2026-12-01 세션-일 상한 ──
+// 자동 클릭 세션 하나가 하루 10,619건을 보내, 요청마다 그 세션 하루치를 다시 읽는 집계가
+// 하루 2,170만 행을 읽었다. 오늘 기록이 상한에 닿은 세션은 저장도 집계도 하지 않는다.
+function capDb({ overCap }) {
+  const reads = [];
+  const batches = [];
+  return {
+    reads,
+    batches,
+    prepare(sql) {
+      return {
+        bind(...args) {
+          return {
+            sql,
+            args,
+            async all() {
+              reads.push({ sql, args });
+              return {
+                results: overCap.filter((id) => args.includes(id)).map((SessionId) => ({ SessionId })),
+              };
+            },
+          };
+        },
+      };
+    },
+    async batch(batch) {
+      batches.push(batch);
+      return batch.map(() => ({ meta: { changes: 1 } }));
+    },
+  };
+}
+
+function clickRequest(sessionId, count = 3) {
+  return new Request("https://api.example.test/api/heatmap/track", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "cf-connecting-ip": "203.0.113.60",
+      "user-agent": "Mozilla/5.0",
+    },
+    body: JSON.stringify({
+      events: Array.from({ length: count }, () => ({
+        type: "click",
+        page: "/lp/all",
+        device: "mobile",
+        x_pct: 0.83,
+        y_pct: 0.13,
+        session_id: sessionId,
+      })),
+    }),
+  });
+}
+
+test("a session over its daily cap stores nothing and skips the rollup", async () => {
+  const db = capDb({ overCap: ["session-runaway"] });
+  const response = await handleHeatmap(clickRequest("session-runaway"), { DB: db }, {}, {});
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.accepted, 0);
+  assert.equal(body.capped, true);
+  assert.equal(db.batches.length, 0, "HeatmapEvents·집계 모두 쓰지 않는다");
+  assert.equal(db.reads.length, 1);
+  assert.match(db.reads[0].sql, /FROM AnalyticsSessionDays\s+WHERE DayKey = \? AND SessionId IN \(\?\)/);
+  assert.equal(db.reads[0].args.at(-1), 2000);
+});
+
+test("a session under the cap is stored and rolled up as before", async () => {
+  const db = capDb({ overCap: [] });
+  const response = await handleHeatmap(clickRequest("session-normal"), { DB: db }, {}, {});
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.accepted, 3);
+  assert.equal(db.reads.length, 1, "상한 확인은 한 번만 읽는다");
+  assert.deepEqual(db.reads[0].args.slice(1, -1), ["session-normal"]);
+  assert.match(db.reads[0].args[0], /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(db.batches.length, 2);
+  assert.match(db.batches[0][0].sql, /INSERT INTO HeatmapEvents/);
+  assert.ok(db.batches[1].some((s) => /INSERT INTO AnalyticsSessionDays/.test(s.sql)));
+});
+
+test("only the capped session is dropped from a mixed request", async () => {
+  const db = capDb({ overCap: ["session-runaway"] });
+  const request = new Request("https://api.example.test/api/heatmap/track", {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "cf-connecting-ip": "203.0.113.61",
+      "user-agent": "Mozilla/5.0",
+    },
+    body: JSON.stringify({
+      events: [
+        { type: "click", page: "/", device: "pc", x_pct: 0.1, y_pct: 0.1, session_id: "session-runaway" },
+        { type: "page_view", page: "/", device: "pc", session_id: "session-normal" },
+      ],
+    }),
+  });
+  const response = await handleHeatmap(request, { DB: db }, {}, {});
+  const body = await response.json();
+
+  assert.equal(body.accepted, 1);
+  const raw = db.batches[0][0];
+  assert.ok(raw.args.includes("session-normal"));
+  assert.ok(!raw.args.includes("session-runaway"));
+});

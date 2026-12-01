@@ -6,9 +6,11 @@
 // ║  않는다(유입통계와 같은 규칙).                                          ║
 // ╚══════════════════════════════════════════════════════════════════════╝
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, test } from "node:test";
 
 import { handleExitGuard } from "../src/routes/exit-guard.js";
+import { sign as signJwt } from "../src/lib/jwt.js";
 
 let previousCaches;
 
@@ -160,4 +162,102 @@ test("[invariant] 집계 조회는 관리자 인증을 요구한다", async () =
     { waitUntil() {} },
   );
   assert.equal(res.status, 401, "인증 없이 성과 통계가 열리면 안 된다");
+});
+
+// ── 2026-12-01 과다 읽기 가드 ──
+// 붙잡힌 뒤 조회수 쿼리가 (IsBot, CreatedAt) 색인을 골라 세션마다 그 시각 뒤의 방문 기록
+// 전체를 훑었다(30일 조회 1회 1,045만 행). 세션 색인을 쓰고, 결과는 10분 캐시한다.
+
+async function statsRequest(days = 30) {
+  const jwt = await signJwt({ sub: "admin" }, "jwt-secret", 3600);
+  return new Request(`https://api.example.test/api/exit-guard/stats?days=${days}`, {
+    method: "GET",
+    headers: { authorization: `Bearer ${jwt}` },
+  });
+}
+
+test("[invariant] 붙잡힌 뒤 조회수 쿼리는 세션 색인으로 찾는다", async () => {
+  const captured = [];
+  const res = await handleExitGuard(
+    await statsRequest(),
+    { DB: makeDb(captured), JWT_SECRET: "jwt-secret" },
+    { waitUntil() {} },
+  );
+  assert.equal(res.status, 200);
+  const retention = captured.find((c) => c.sql.includes("after_views"));
+  assert.ok(retention, "붙잡힌 뒤 조회수 쿼리가 있어야 한다");
+
+  // 운영과 같은 색인을 만든 SQLite 에서 실행 계획을 본다
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    sqlite.exec(`
+      CREATE TABLE HeatmapEvents (id TEXT PRIMARY KEY, CrmTenantId TEXT, Page TEXT,
+        EventType TEXT, Device TEXT, SessionId TEXT, IsBot INTEGER, CreatedAt TEXT);
+      CREATE INDEX idx_heatmap_page_device ON HeatmapEvents(Page, Device, EventType);
+      CREATE INDEX idx_heatmap_created_at ON HeatmapEvents(CreatedAt);
+      CREATE INDEX idx_heatmap_session_created ON HeatmapEvents(SessionId, CreatedAt);
+      CREATE INDEX idx_heatmap_isbot_created ON HeatmapEvents(IsBot, CreatedAt);
+      CREATE INDEX idx_heatmap_pages_agg ON HeatmapEvents(IsBot, Page, SessionId, Device, EventType, CreatedAt);
+      CREATE TABLE ExitGuardEvents (id TEXT PRIMARY KEY, SessionId TEXT, EventType TEXT,
+        IsBot INTEGER, DayKey TEXT, CreatedAt TEXT);
+      CREATE INDEX idx_exitguard_day ON ExitGuardEvents (DayKey, EventType);
+      CREATE INDEX idx_exitguard_session ON ExitGuardEvents (SessionId, CreatedAt);
+    `);
+    const plan = sqlite
+      .prepare(`EXPLAIN QUERY PLAN ${retention.sql}`)
+      .all(...retention.args)
+      .map((r) => r.detail)
+      .join("\n");
+    assert.match(plan, /SEARCH h USING (COVERING )?INDEX idx_heatmap_session_created/);
+    assert.doesNotMatch(plan, /idx_heatmap_isbot_created/);
+
+    sqlite.exec(`
+      INSERT INTO ExitGuardEvents VALUES ('g1','s1','shown',0,'2099-01-01','2099-01-01T00:00:00Z');
+      INSERT INTO HeatmapEvents VALUES ('h1','day1design','/','page_view','pc','s1',0,'2099-01-01T00:01:00Z');
+      INSERT INTO HeatmapEvents VALUES ('h2','day1design','/','page_view','pc','s1',1,'2099-01-01T00:02:00Z');
+      INSERT INTO HeatmapEvents VALUES ('h3','day1design','/','click','pc','s1',0,'2099-01-01T00:03:00Z');
+      INSERT INTO HeatmapEvents VALUES ('h4','day1design','/','page_view','pc','s1',0,'2098-12-31T23:59:00Z');
+    `);
+    const row = sqlite.prepare(retention.sql).get(...retention.args);
+    assert.deepEqual(
+      { held: row.held_sessions, after: row.after_views, more: row.with_more },
+      { held: 1, after: 1, more: 1 },
+      "노출 뒤·봇 아님·page_view 인 것만 센다",
+    );
+  } finally {
+    sqlite.close();
+  }
+});
+
+test("[invariant] 같은 기간 통계는 10분 동안 DB 를 다시 읽지 않는다", async () => {
+  const store = new Map();
+  globalThis.caches = {
+    default: {
+      async match(key) {
+        const k = key?.url || String(key);
+        return store.has(k) ? new Response(store.get(k)) : null;
+      },
+      async put(key, response) {
+        store.set(key?.url || String(key), await response.text());
+      },
+    },
+  };
+  let batches = 0;
+  const db = makeDb([]);
+  const batch = db.batch.bind(db);
+  db.batch = async (stmts) => {
+    batches++;
+    return batch(stmts);
+  };
+  const env = { DB: db, JWT_SECRET: "jwt-secret" };
+  const first = await handleExitGuard(await statsRequest(30), env, { waitUntil() {} });
+  const second = await handleExitGuard(await statsRequest(30), env, { waitUntil() {} });
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.deepEqual(await second.json(), await first.json());
+  assert.equal(batches, 1, "두 번째 조회는 캐시에서 답한다");
+  await handleExitGuard(await statsRequest(7), env, { waitUntil() {} });
+  assert.equal(batches, 2, "기간이 다르면 따로 계산한다");
+  const [[, cached]] = [...store.entries()].filter(([k]) => k.includes("30"));
+  assert.ok(cached, "30일 통계가 캐시에 있어야 한다");
 });
