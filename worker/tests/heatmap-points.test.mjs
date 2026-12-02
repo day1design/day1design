@@ -360,6 +360,31 @@ test("the page list adds both tables up to yesterday and is computed once a day"
   assert.match(reads[0], /FROM HeatmapScreenshots/);
 });
 
+test("the old table is skipped once the range starts after the first new point", async () => {
+  const sqlite = makeSqlite();
+  seedHeatmap(sqlite);
+  const { at } = dayBounds();
+  // 이 페이지의 첫 새 좌표를 그제로 둔다. 어제 하루(range=1)는 그 뒤에서 시작하므로 옛 표를 읽지 않는다.
+  sqlite
+    .prepare(
+      `INSERT INTO HeatmapPoints (Page, Device, EventType, CreatedAt, Id, IsBot, XPct, YPct, ScrollDepthPct, PageW, PageH, SessionId)
+       VALUES ('/lp/all', 'mobile', 'click', ?, 'n0', 0, 0.3, 0.3, NULL, 390, 4000, 's2'),
+              ('/lp/all', 'mobile', 'scroll', ?, 'n6', 0, NULL, NULL, 0.2, 390, 4000, 's2')`,
+    )
+    .run(at(-2 * DAY), at(-2 * DAY));
+  const db = d1(sqlite);
+  const env = { DB: db, JWT_SECRET: "jwt-secret" };
+
+  const body = await (await adminGet(env, "/events?page=/lp/all&device=mobile&range=1")).json();
+  assert.deepEqual(body.events.filter((e) => e.EventType === "click").map((e) => e.XPct), [0.22, 0.21]);
+  assert.deepEqual(body.events.filter((e) => e.EventType === "scroll").map((e) => e.ScrollDepthPct), [0.8]);
+  assert.ok(!db.log.some((sql) => /FROM HeatmapEvents/.test(sql)), "옛 표를 읽지 않는다");
+
+  // 7일은 첫 새 좌표보다 앞에서 시작하므로 옛 표까지 읽는다.
+  const week = await (await adminGet(env, "/events?page=/lp/all&device=mobile&type=click&range=7")).json();
+  assert.deepEqual(week.events.map((e) => e.XPct), [0.22, 0.21, 0.3, 0.12, 0.11]);
+});
+
 test("heatmap point reads use the primary key without a sort", () => {
   const sqlite = makeSqlite();
   const plan = (sql) =>
@@ -375,4 +400,13 @@ test("heatmap point reads use the primary key without a sort", () => {
   );
   assert.match(clicks, /SEARCH HeatmapPoints USING PRIMARY KEY \(Page=\? AND Device=\? AND EventType=\? AND CreatedAt>\? AND CreatedAt<\?\)/);
   assert.doesNotMatch(clicks, /TEMP B-TREE/);
+  const first = sqlite
+    .prepare(
+      `EXPLAIN QUERY PLAN SELECT MIN(CreatedAt) AS first FROM HeatmapPoints
+        WHERE Page = ? AND Device = ? AND EventType = ?`,
+    )
+    .all("/lp/all", "mobile", "click")
+    .map((r) => r.detail)
+    .join(" | ");
+  assert.match(first, /SEARCH HeatmapPoints USING PRIMARY KEY \(Page=\? AND Device=\? AND EventType=\?\)/);
 });

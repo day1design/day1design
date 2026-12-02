@@ -102,6 +102,21 @@ function heatmapDayWindow(range, now = new Date()) {
   };
 }
 
+// 옛 표(HeatmapEvents)의 클릭·스크롤은 HeatmapPoints 가 생기기 전 기록뿐이다. 이 페이지·기기·종류의 첫 좌표가
+// 새 표에 들어간 시각(기본 키 첫 행, 1행 읽기)보다 조회 기간이 늦게 시작하면 옛 표에는 그 기간 기록이 없으므로
+// 읽지 않는다. 옛 표는 (Page, Device, EventType) 색인뿐이라 기간과 무관하게 그 페이지의 전 기간 기록을 훑는다
+// (2026-12-02 배포 직후 운영 실측: 1회 2.6만~2.8만 행).
+async function needsOldHeatmapRows(env, fromUtc, page, device, type) {
+  if (!fromUtc || !page || !device) return true;
+  const row = await env.DB.prepare(
+    `SELECT MIN(CreatedAt) AS first FROM HeatmapPoints
+      WHERE Page = ? AND Device = ? AND EventType = ?`,
+  )
+    .bind(page, device, type)
+    .first();
+  return !row?.first || fromUtc < row.first;
+}
+
 // 예전 화면(from·to 시각을 보냄)이 남아 있어도 받는다. 가장 가까운 기간으로 맞춘다.
 function heatmapRangeParam(url) {
   const range = url.searchParams.get("range") || "";
@@ -547,7 +562,10 @@ async function listEvents(request, env, ctx) {
       .bind(...args, limit)
       .all();
     events.push(...(fresh.results || []));
-    if (events.length < limit) {
+    if (
+      events.length < limit &&
+      (await needsOldHeatmapRows(env, win.fromUtc, page, device, "click"))
+    ) {
       const older = await env.DB.prepare(
         `SELECT ${HEATMAP_EVENT_COLUMNS} FROM HeatmapEvents
           WHERE ${clickWhere} ORDER BY CreatedAt DESC LIMIT ?`,
@@ -574,10 +592,11 @@ async function listEvents(request, env, ctx) {
         }
       }
     };
-    for (const [table, rowKey] of [
-      ["HeatmapPoints", "'p:' || Id"],
-      ["HeatmapEvents", "'r:' || rowid"],
-    ]) {
+    const tables = [["HeatmapPoints", "'p:' || Id"]];
+    if (await needsOldHeatmapRows(env, win.fromUtc, page, device, "scroll")) {
+      tables.push(["HeatmapEvents", "'r:' || rowid"]);
+    }
+    for (const [table, rowKey] of tables) {
       const res = await env.DB.prepare(
         `SELECT CASE WHEN SessionId = '' THEN ${rowKey} ELSE SessionId END AS k,
                 MAX(ScrollDepthPct) AS d, MAX(CreatedAt) AS t
