@@ -772,11 +772,6 @@ function estimateBudget(r = {}) {
 const BUDGET_CHECK = { key: "bcheck", label: "금액 확인 필요" };
 const BUDGET_NONE = { key: "bnone", label: "금액 미기재" };
 const BUDGET_UNDECIDED = { key: "bundecided", label: "상담 후 결정" };
-const BUDGET_KIND_NOTE = {
-  manual: "직접 입력",
-  pyeong: "평당 단가×면적",
-  inferred: "숫자만 적어 단위 추정",
-};
 
 function fmtManwon(amount) {
   const v = Math.round(Number(amount) || 0);
@@ -800,25 +795,24 @@ function budgetCardHtml(r) {
     : '<span class="est-budget-none">미기재</span>';
 }
 
-// 상세 고객 정보 칸: 고객이 고른·적은 답을 굵게 앞에 두고, 통계에 넣은 금액·구간은 아래 작은 글씨로
-// (2026-12-01 데이원 요청 "고객 답을 볼드 처리해서 메인으로"). 직접 입력 버튼은 그대로.
+// 상세 고객 정보 칸: 고객이 접수한 답을 굵게 앞에 두고, 아래 작은 글씨로 통계에 넣은 구간 이름만 적는다
+// (2026-12-02 데이원 담당자 "통계 반영 7천만원 미만 이렇게 적용되어야 할 것 같습니다",
+// "7천만원~1억 이렇게만 반영되는게 맞을 것 같습니다"). 읽어 낸 금액·환산 방식은 적지 않는다:
+// 범위 답의 앞 값('7,000만원')과 상한 표기('이하')가 고객 답과 달라 보였다. 직접 입력 버튼은 그대로.
 function budgetDetailHtml(r) {
   const b = estimateBudget(r);
   const answer = b.raw
     ? `<span>${escapeHtml(b.raw.replace(/_/g, " "))}</span>`
     : '<span class="empty">고객이 적은 예산 없음</span>';
-  let counted;
-  if (b.band >= 0) {
-    const note = BUDGET_KIND_NOTE[b.kind];
-    counted = `통계 반영 ${fmtManwon(b.amount)}${b.upper ? " 이하" : ""} · ${escapeHtml(BUDGET_BANDS[b.band].label)}${note ? ` (${note})` : ""}`;
-  } else if (b.kind === "unclear") {
-    counted = '<span class="est-budget-check">금액 확인 필요</span>';
-  } else if (b.kind === "undecided") {
-    counted = "통계 반영 · 상담 후 결정";
-  } else {
-    counted = "통계 반영 · 미기재";
-  }
-  return `${answer}<em class="nd-budget-said">${counted}</em>
+  const counted =
+    b.band >= 0
+      ? escapeHtml(BUDGET_BANDS[b.band].label)
+      : b.kind === "unclear"
+        ? `<span class="est-budget-check">${BUDGET_CHECK.label}</span>`
+        : b.kind === "undecided"
+          ? BUDGET_UNDECIDED.label
+          : BUDGET_NONE.label;
+  return `${answer}<em class="nd-budget-said">통계 반영 ${counted}</em>
                 <button type="button" class="nd-budget-edit" data-budget-edit>${b.kind === "manual" ? "직접 입력 수정" : "가용 예산 직접 입력"}</button>`;
 }
 
