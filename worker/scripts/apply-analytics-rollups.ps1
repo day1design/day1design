@@ -191,6 +191,36 @@ WHERE CreatedAt >= '$startUtc'
   AND IsBot = 0
   AND SessionId != '';
 
+-- Since 2026-12-02 clicks and scrolls are stored in HeatmapPoints (migration 0105), and the
+-- live rollup no longer copies events into AnalyticsEvents. Copy them here so the day can be
+-- rebuilt exactly. HeatmapPoints keeps no location or source columns; MAX() below takes those
+-- from the page_view rows of the same session. HeatmapPoints has no CreatedAt-leading key, so
+-- this reads the whole table once per day; it is a manual repair tool.
+INSERT OR IGNORE INTO AnalyticsEvents (
+  id, SessionId, CreatedAt, DayKey, EventType, Page, Device,
+  Country, Region, City, Referrer, UtmSource, UtmMedium, UtmCampaign
+)
+SELECT
+  Id,
+  SessionId,
+  CreatedAt,
+  '$dayKey',
+  EventType,
+  Page,
+  Device,
+  '',
+  '',
+  '',
+  '',
+  '',
+  '',
+  ''
+FROM HeatmapPoints
+WHERE CreatedAt >= '$startUtc'
+  AND CreatedAt < '$endUtc'
+  AND IsBot = 0
+  AND SessionId != '';
+
 INSERT OR IGNORE INTO AnalyticsPageViews (
   id, SessionId, CreatedAt, DayKey, HourKey, Page, Device,
   Country, Region, City, Referrer, UtmSource, UtmMedium, UtmCampaign
@@ -267,10 +297,22 @@ SELECT
     FROM HeatmapEvents
     WHERE CreatedAt >= '$startUtc'
       AND CreatedAt < '$endUtc'
+  ) + (
+    SELECT COUNT(*)
+    FROM HeatmapPoints
+    WHERE CreatedAt >= '$startUtc'
+      AND CreatedAt < '$endUtc'
   ) AS RawEvents,
   (
     SELECT COUNT(*)
     FROM HeatmapEvents
+    WHERE CreatedAt >= '$startUtc'
+      AND CreatedAt < '$endUtc'
+      AND IsBot = 0
+      AND SessionId != ''
+  ) + (
+    SELECT COUNT(*)
+    FROM HeatmapPoints
     WHERE CreatedAt >= '$startUtc'
       AND CreatedAt < '$endUtc'
       AND IsBot = 0
@@ -304,7 +346,13 @@ SELECT
         AND CreatedAt < '$endUtc'
         AND IsBot = 0
         AND SessionId != ''
-      GROUP BY SessionId
+      UNION
+      SELECT SessionId
+      FROM HeatmapPoints
+      WHERE CreatedAt >= '$startUtc'
+        AND CreatedAt < '$endUtc'
+        AND IsBot = 0
+        AND SessionId != ''
     )
   ) AS RawSessionDays,
   (

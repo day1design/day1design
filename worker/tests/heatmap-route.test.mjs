@@ -86,11 +86,12 @@ test("page_view tracking stores raw events before durable analytics rollups", as
 
   assert.equal(response.status, 200);
   assert.equal(body.accepted, 1);
-  assert.equal(statements.length, 5);
+  assert.equal(statements.length, 4);
   assert.match(sql, /INSERT INTO HeatmapEvents/);
   assert.match(sql, /id, CrmTenantId, Page/);
   assert.ok(statements[0].args.includes("day1design"));
-  assert.match(sql, /INSERT OR IGNORE INTO AnalyticsEvents/);
+  // 2026-12-02 부터 모든 기록의 복사본(AnalyticsEvents)은 쓰지 않는다.
+  assert.doesNotMatch(sql, /AnalyticsEvents/);
   assert.match(sql, /INSERT INTO AnalyticsSessionDays/);
   assert.match(sql, /INSERT OR IGNORE INTO AnalyticsPageViews/);
   assert.match(sql, /INSERT INTO AnalyticsSessions/);
@@ -173,13 +174,14 @@ test("rollup writes stay bounded for a full 50-event tracking batch", () => {
 
   const statements = buildAnalyticsRollupStatements({ DB: db }, events);
 
-  assert.equal(statements.length, 18);
+  // 페이지뷰 8문(7행씩) + 세션-일 1문 + 세션 1문
+  assert.equal(statements.length, 10);
   assert.equal(statements[0].args.length, 98);
   assert.equal(Math.max(...statements.map((statement) => statement.args.length)), 98);
   assert.equal(statements.at(-1).args.length, 1);
 });
 
-test("replaying the same event ids keeps analytics rollups unchanged", () => {
+test("two tracking requests add up in the rollups without rereading the day", () => {
   const sqlite = new DatabaseSync(":memory:");
   try {
     const migrationSql = readFileSync(
@@ -247,18 +249,19 @@ test("replaying the same event ids keeps analytics rollups unchanged", () => {
       },
     ];
 
-    const applyRollups = () => {
+    const applyRollups = (batch) => {
       const statements = buildAnalyticsRollupStatements(
         { DB: statementFactory },
-        events,
+        batch,
       );
       for (const statement of statements) {
         sqlite.prepare(statement.sql).run(...statement.args);
       }
     };
 
-    applyRollups();
-    applyRollups();
+    // 요청 1: 페이지뷰 + 클릭, 요청 2: 페이지뷰. 집계는 요청 건수를 더하고 하루치를 다시 읽지 않는다.
+    applyRollups(events.slice(0, 2));
+    applyRollups(events.slice(2));
 
     const facts = sqlite
       .prepare(
@@ -267,6 +270,16 @@ test("replaying the same event ids keeps analytics rollups unchanged", () => {
            (SELECT COUNT(*) FROM AnalyticsPageViews) AS Pageviews`,
       )
       .get();
+    const times = sqlite
+      .prepare(
+        `SELECT FirstSeenAt, LastSeenAt FROM AnalyticsSessionDays
+         WHERE DayKey = ? AND SessionId = ?`,
+      )
+      .get("2026-07-23", "session-replay");
+    assert.deepEqual(
+      { first: times.FirstSeenAt, last: times.LastSeenAt },
+      { first: "2026-07-23T01:00:00.000Z", last: "2026-07-23T01:00:20.000Z" },
+    );
     const day = sqlite
       .prepare(
         `SELECT Pageviews, EventCount
@@ -284,7 +297,7 @@ test("replaying the same event ids keeps analytics rollups unchanged", () => {
 
     assert.deepEqual(
       { events: facts.Events, pageviews: facts.Pageviews },
-      { events: 3, pageviews: 2 },
+      { events: 0, pageviews: 2 },
     );
     assert.deepEqual(
       { pageviews: day.Pageviews, events: day.EventCount },
@@ -342,7 +355,8 @@ test("a full 50-event request stays below the D1 query limit", async () => {
   assert.equal(response.status, 200);
   assert.equal(batches.length, 2);
   assert.equal(batches[0].length, 13);
-  assert.equal(batches[1].length, 18);
+  // 페이지뷰 8문 + 세션-일 8문(7세션씩) + 세션 1문
+  assert.equal(batches[1].length, 17);
   assert.ok(statementCount < 50);
   assert.ok(
     batches
@@ -429,7 +443,7 @@ test("a session under the cap is stored and rolled up as before", async () => {
   assert.deepEqual(db.reads[0].args.slice(1, -1), ["session-normal"]);
   assert.match(db.reads[0].args[0], /^\d{4}-\d{2}-\d{2}$/);
   assert.equal(db.batches.length, 2);
-  assert.match(db.batches[0][0].sql, /INSERT INTO HeatmapEvents/);
+  assert.match(db.batches[0][0].sql, /INSERT INTO HeatmapPoints/);
   assert.ok(db.batches[1].some((s) => /INSERT INTO AnalyticsSessionDays/.test(s.sql)));
 });
 

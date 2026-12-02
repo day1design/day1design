@@ -14,6 +14,7 @@
     rangeDays: 7, // 1 | 7 | 30 | 'all'
     eventType: "click", // 'click' | 'scroll' | 'both'
     eventsCache: {}, // key = page+device+type+range → events[]
+    asOf: "", // 서버가 집계한 마지막 날(KST, YYYY-MM-DD). 오늘 기록은 다음 날부터 보인다.
   };
 
   // ─── DOM ─────────────────────────────────────────────
@@ -38,11 +39,9 @@
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
   }
-  function rangeToISO() {
-    if (state.rangeDays === "all") return { from: "", to: "" };
-    const to = new Date();
-    const from = new Date(Date.now() - state.rangeDays * 24 * 60 * 60 * 1000);
-    return { from: from.toISOString(), to: to.toISOString() };
+  function asOfLabel() {
+    const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(state.asOf || "");
+    return m ? `${Number(m[1])}월 ${Number(m[2])}일까지 · ` : "";
   }
 
   // ─── API ─────────────────────────────────────────────
@@ -51,11 +50,12 @@
   async function fetchPages() {
     return adminUtil.api("/api/heatmap/pages");
   }
-  async function fetchEvents(page, device, type, from, to) {
+  // 서버는 어제(KST)까지의 기록을 하루 한 번 계산해 자정까지 캐시한다. 시각 대신 기간(1·7·30·all)을
+  // 보내 주소가 하루 동안 같게 유지되므로, 브라우저도 자정까지 다시 묻지 않는다.
+  async function fetchEvents(page, device, type, range) {
     const params = new URLSearchParams({ page, device });
     if (type && type !== "both") params.set("type", type);
-    if (from) params.set("from", from);
-    if (to) params.set("to", to);
+    params.set("range", String(range));
     params.set("limit", "5000");
     return adminUtil.api("/api/heatmap/events?" + params);
   }
@@ -284,7 +284,6 @@
 
   async function loadAndRenderEvents() {
     if (!state.selectedPage) return;
-    const { from, to } = rangeToISO();
     const wantType = state.eventType; // 'click' | 'scroll' | 'both'
     let totalEvents = 0;
 
@@ -305,10 +304,10 @@
             state.selectedPage,
             d,
             wantType,
-            from,
-            to,
+            state.rangeDays,
           );
           events = res.events || [];
+          if (res.asOf) state.asOf = res.asOf;
           state.eventsCache[key] = events;
         }
 
@@ -338,7 +337,7 @@
         console.error("loadAndRenderEvents", d, e);
       }
     }
-    $eventCount.textContent = `이벤트 ${fmtInt(totalEvents)}`;
+    $eventCount.textContent = `${asOfLabel()}이벤트 ${fmtInt(totalEvents)}`;
   }
 
   // ─── 툴바 ────────────────────────────────────────────

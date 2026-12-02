@@ -1,4 +1,4 @@
-import { jsonOk, jsonError } from "../lib/response.js";
+import { json, jsonOk, jsonError } from "../lib/response.js";
 import { verifyAdmin } from "../lib/auth.js";
 import {
   clientIP,
@@ -8,9 +8,11 @@ import {
 } from "../lib/security.js";
 import { generateId } from "../lib/d1.js";
 import { notifyInfra } from "../lib/telegram.js";
+import { edgeCacheGet, edgeCachePut } from "../lib/edge-cache.js";
 import {
   buildAnalyticsRollupStatements,
   kstKeysFromIso,
+  kstRangeToUtc,
 } from "../lib/analytics-rollups.js";
 
 // 히트맵은 빈도가 높아 일반 폼 rate-limit(10/h)보다 관대
@@ -23,7 +25,13 @@ const MAX_EVENTS_PER_REQUEST = 50;
 const SESSION_DAY_EVENT_CAP = 2000;
 const MAX_D1_BOUND_PARAMETERS = 100;
 const HEATMAP_INSERT_COLUMN_COUNT = 25;
+const HEATMAP_POINT_COLUMN_COUNT = 12;
 const SOURCE_TENANT_ID = "day1design";
+// 히트맵 화면이 고르는 기간(어제까지 N일). "1" 은 어제 하루다.
+const HEATMAP_RANGES = new Set(["1", "7", "30", "all"]);
+const HEATMAP_EVENTS_LIMIT = 5000;
+// 페이지 목록에 보여 줄 페이지 수 상한. Page 는 방문자가 보낸 주소라 종류가 무한히 늘 수 있다.
+const PAGES_LIST_LIMIT = 200;
 
 function buildHeatmapInsertStatements(env, rows) {
   const chunkSize = Math.floor(
@@ -48,6 +56,64 @@ function buildHeatmapInsertStatements(env, rows) {
     );
   }
   return statements;
+}
+
+// 클릭·스크롤 좌표는 HeatmapPoints(기본 키 = 페이지·기기·종류·시각, 색인 없음)에 넣는다. 1건 1행 쓰기다.
+// 예전에는 색인 9개짜리 HeatmapEvents 와 복사본 AnalyticsEvents 에 함께 들어가 1건이 14행 쓰기였다.
+function buildHeatmapPointStatements(env, rows) {
+  const chunkSize = Math.floor(
+    MAX_D1_BOUND_PARAMETERS / HEATMAP_POINT_COLUMN_COUNT,
+  );
+  const statements = [];
+  for (let index = 0; index < rows.length; index += chunkSize) {
+    const chunk = rows.slice(index, index + chunkSize);
+    const values = chunk
+      .map(() => `(${Array.from({ length: HEATMAP_POINT_COLUMN_COUNT }, () => "?").join(",")})`)
+      .join(", ");
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO HeatmapPoints
+          (Page, Device, EventType, CreatedAt, Id, IsBot, XPct, YPct, ScrollDepthPct,
+           PageW, PageH, SessionId)
+         VALUES ${values}`,
+      ).bind(...chunk.flat()),
+    );
+  }
+  return statements;
+}
+
+// 히트맵 화면은 어제(KST)까지의 기록만 보여 준다(2026-12-02 사용자 지시 "당일데이터 제외하고 전일까지
+// 취합된 캐시구조로"). 하루 동안 답이 바뀌지 않으므로 그날 처음 한 번만 D1 에서 계산하고, 자정(KST)까지
+// 엣지 캐시에 둔다. 좌표 응답은 브라우저도 자정까지 다시 묻지 않는다.
+function heatmapDayWindow(range, now = new Date()) {
+  const { dayKey: today } = kstKeysFromIso(now.toISOString());
+  const { startUtc: toUtc } = kstRangeToUtc(today, today);
+  const toMs = Date.parse(toUtc);
+  const days = range === "all" ? 0 : Number(range);
+  return {
+    today,
+    asOf: kstKeysFromIso(new Date(toMs - 1).toISOString()).dayKey,
+    fromUtc: days ? new Date(toMs - days * 86400000).toISOString() : "",
+    toUtc,
+    secondsLeft: Math.max(
+      60,
+      Math.floor((toMs + 86400000 - now.getTime()) / 1000),
+    ),
+  };
+}
+
+// 예전 화면(from·to 시각을 보냄)이 남아 있어도 받는다. 가장 가까운 기간으로 맞춘다.
+function heatmapRangeParam(url) {
+  const range = url.searchParams.get("range") || "";
+  if (HEATMAP_RANGES.has(range)) return range;
+  const from = Date.parse(url.searchParams.get("from") || "");
+  if (!Number.isFinite(from)) return "all";
+  const to = Date.parse(url.searchParams.get("to") || "") || Date.now();
+  const days = (to - from) / 86400000;
+  if (days <= 1.5) return "1";
+  if (days <= 10) return "7";
+  if (days <= 45) return "30";
+  return "all";
 }
 
 // 별도 캐시 네임스페이스 (폼 rate-limit과 격리)
@@ -256,13 +322,13 @@ export async function handleHeatmap(request, env, ctx, services) {
     if (request.method !== "GET") return jsonError(405, "Method Not Allowed");
     if (!(await verifyAdmin(request, env)))
       return jsonError(401, "Unauthorized");
-    return listEvents(request, env);
+    return listEvents(request, env, ctx);
   }
   if (path === "/pages") {
     if (request.method !== "GET") return jsonError(405, "Method Not Allowed");
     if (!(await verifyAdmin(request, env)))
       return jsonError(401, "Unauthorized");
-    return listPages(request, env);
+    return listPages(request, env, ctx);
   }
   if (path === "/screenshots") {
     if (!(await verifyAdmin(request, env)))
@@ -302,9 +368,8 @@ async function trackEvents(request, env, ctx) {
   const nowIso = new Date().toISOString();
   const uaBot = isBotUserAgent(request.headers.get("user-agent"));
 
-  const rawRows = [];
-  const rollupEvents = [];
-  let accepted = 0;
+  // 저장할 기록. table 이 "events" 면 HeatmapEvents, "points" 면 HeatmapPoints 에 넣는다.
+  const items = [];
   let botCount = 0;
   let botSample = null;
 
@@ -340,75 +405,91 @@ async function trackEvents(request, env, ctx) {
         botSample = { ip, country, referrer: refHost, page };
       }
     }
-    rawRows.push([
-      id,
-      SOURCE_TENANT_ID,
-      page,
-      type,
-      device,
-      xPct,
-      yPct,
-      sdPct,
-      clampInt(e.page_w, 30000),
-      clampInt(e.page_h, 100000),
-      clampInt(e.viewport_w, 30000),
-      clampInt(e.viewport_h, 30000),
-      sessionId,
-      ip,
-      country,
-      region,
-      city,
-      refHost,
-      refPath,
-      utmSource,
-      utmMedium,
-      utmCampaign,
-      nowIso,
-      evIsBot,
-      inflowApp,
-    ]);
-    rollupEvents.push({
-      id,
-      type,
-      page,
-      device,
-      sessionId,
-      country,
-      region,
-      city,
-      referrer: refHost,
-      utmSource,
-      utmMedium,
-      utmCampaign,
-      createdAt: nowIso,
-      isBot: evIsBot === 1,
+    const pageW = clampInt(e.page_w, 30000);
+    const pageH = clampInt(e.page_h, 100000);
+    // 클릭·스크롤은 관리자 히트맵 그림만 읽으므로 HeatmapPoints 에 둔다. page_view 는 견적 출처·
+    // 고객 방문 이력·유입 분석이 읽으므로 HeatmapEvents 에 그대로 둔다. 봇 기록은 둘 다 IsBot=1 로 남긴다.
+    const isPoint = type !== "page_view";
+    items.push({
+      table: isPoint ? "points" : "events",
+      row: isPoint
+        ? [page, device, type, nowIso, id, evIsBot, xPct, yPct, sdPct, pageW, pageH, sessionId]
+        : [
+            id,
+            SOURCE_TENANT_ID,
+            page,
+            type,
+            device,
+            xPct,
+            yPct,
+            sdPct,
+            pageW,
+            pageH,
+            clampInt(e.viewport_w, 30000),
+            clampInt(e.viewport_h, 30000),
+            sessionId,
+            ip,
+            country,
+            region,
+            city,
+            refHost,
+            refPath,
+            utmSource,
+            utmMedium,
+            utmCampaign,
+            nowIso,
+            evIsBot,
+            inflowApp,
+          ],
+      event: {
+        id,
+        type,
+        page,
+        device,
+        sessionId,
+        country,
+        region,
+        city,
+        referrer: refHost,
+        utmSource,
+        utmMedium,
+        utmCampaign,
+        createdAt: nowIso,
+        isBot: evIsBot === 1,
+      },
     });
-    accepted++;
   }
 
-  if (rawRows.length === 0) return jsonOk({ accepted: 0 });
+  if (items.length === 0) return jsonOk({ accepted: 0 });
 
-  // rawRows[i] 와 rollupEvents[i] 는 같은 이벤트다
-  const overCap = await sessionsOverDailyCap(env, rollupEvents, nowIso);
+  let kept = items;
+  const overCap = await sessionsOverDailyCap(
+    env,
+    items.map((item) => item.event),
+    nowIso,
+  );
   if (overCap.size) {
-    const keep = rollupEvents.map((e) => e.isBot || !overCap.has(e.sessionId));
-    const keptRows = rawRows.filter((_, i) => keep[i]);
-    const keptEvents = rollupEvents.filter((_, i) => keep[i]);
-    rawRows.length = 0;
-    rawRows.push(...keptRows);
-    rollupEvents.length = 0;
-    rollupEvents.push(...keptEvents);
-    accepted = rawRows.length;
-    if (rawRows.length === 0) return jsonOk({ accepted: 0, capped: true });
+    kept = items.filter(
+      (item) => item.event.isBot || !overCap.has(item.event.sessionId),
+    );
+    if (kept.length === 0) return jsonOk({ accepted: 0, capped: true });
   }
 
+  const rowsOf = (table) =>
+    kept.filter((item) => item.table === table).map((item) => item.row);
   try {
-    await env.DB.batch(buildHeatmapInsertStatements(env, rawRows));
+    await env.DB.batch([
+      ...buildHeatmapInsertStatements(env, rowsOf("events")),
+      ...buildHeatmapPointStatements(env, rowsOf("points")),
+    ]);
   } catch (err) {
     return jsonError(500, "DB error", { detail: String(err?.message || err) });
   }
 
-  const rollupWrite = persistAnalyticsRollups(env, rollupEvents);
+  const rollupWrite = persistAnalyticsRollups(
+    env,
+    kept.map((item) => item.event),
+  );
   if (ctx?.waitUntil) ctx.waitUntil(rollupWrite);
   else await rollupWrite;
 
@@ -417,81 +498,181 @@ async function trackEvents(request, env, ctx) {
     ctx.waitUntil(maybeAlertBotBurst(env, botCount, botSample));
   }
 
-  return jsonOk({ accepted });
+  return jsonOk({ accepted: kept.length });
 }
 
-async function listEvents(request, env) {
+// 관리자 히트맵(admin/heatmap.js)은 EventType·XPct·YPct·ScrollDepthPct·PageW·PageH 만 그린다.
+// 예전에는 17개 항목을 보내 PC·모바일 두 요청이 1.4MB였다.
+const HEATMAP_EVENT_COLUMNS = "EventType, XPct, YPct, ScrollDepthPct, PageW, PageH";
+
+async function listEvents(request, env, ctx) {
   const url = new URL(request.url);
   const page = safePage(url.searchParams.get("page") || "");
   const device = safeDevice(url.searchParams.get("device") || "");
   const eventType = url.searchParams.get("type") || "";
-  const from = url.searchParams.get("from") || "";
-  const to = url.searchParams.get("to") || "";
+  const wantClicks = eventType !== "scroll";
+  const wantScrolls = eventType !== "click";
   const limit = Math.min(
-    parseInt(url.searchParams.get("limit") || "5000"),
-    5000,
+    Math.max(parseInt(url.searchParams.get("limit") || "", 10) || HEATMAP_EVENTS_LIMIT, 1),
+    HEATMAP_EVENTS_LIMIT,
   );
+  const range = heatmapRangeParam(url);
+  const win = heatmapDayWindow(range);
+  const headers = { "cache-control": `private, max-age=${win.secondsLeft}` };
+  const kinds = `${wantClicks ? "c" : ""}${wantScrolls ? "s" : ""}`;
+  const cacheNs = `heatmap:events:v1:${win.today}:${page}:${device}:${kinds}:${range}:${limit}`;
+  const cached = await edgeCacheGet(cacheNs);
+  if (cached) return json(cached, { headers });
 
-  const where = ["IsBot = 0"];
-  const args = [];
+  const where = ["IsBot = 0", "CreatedAt >= ?", "CreatedAt < ?"];
+  const args = [win.fromUtc, win.toUtc];
   if (page) {
     where.push("Page = ?");
     args.push(page);
   }
-  if (device === "pc" || device === "mobile") {
+  if (device) {
     where.push("Device = ?");
     args.push(device);
   }
-  if (eventType === "click" || eventType === "scroll") {
-    where.push("EventType = ?");
-    args.push(eventType);
-  }
-  if (from) {
-    where.push("CreatedAt >= ?");
-    args.push(from);
-  }
-  if (to) {
-    where.push("CreatedAt <= ?");
-    args.push(to);
+
+  const events = [];
+  if (wantClicks) {
+    // 새 표(HeatmapPoints)를 먼저 최신순으로 읽고, 모자랄 때만 옛 표(HeatmapEvents)에서 남은 수만큼 읽는다.
+    // 새 표의 기록은 모두 옛 표의 기록보다 나중이라 이어 붙여도 최신순이 유지된다.
+    const clickWhere = [...where, "EventType = 'click'"].join(" AND ");
+    const fresh = await env.DB.prepare(
+      `SELECT ${HEATMAP_EVENT_COLUMNS} FROM HeatmapPoints
+        WHERE ${clickWhere} ORDER BY CreatedAt DESC LIMIT ?`,
+    )
+      .bind(...args, limit)
+      .all();
+    events.push(...(fresh.results || []));
+    if (events.length < limit) {
+      const older = await env.DB.prepare(
+        `SELECT ${HEATMAP_EVENT_COLUMNS} FROM HeatmapEvents
+          WHERE ${clickWhere} ORDER BY CreatedAt DESC LIMIT ?`,
+      )
+        .bind(...args, limit - events.length)
+        .all();
+      events.push(...(older.results || []));
+    }
   }
 
-  // 관리자 히트맵(admin/heatmap.js)은 이 6개 항목만 그린다. 예전에는 17개 항목을 보내
-  // PC·모바일 두 요청이 1.4MB였다.
-  const sql = `
-    SELECT EventType, XPct, YPct, ScrollDepthPct, PageW, PageH
-    FROM HeatmapEvents
-    ${where.length ? "WHERE " + where.join(" AND ") : ""}
-    ORDER BY CreatedAt DESC
-    LIMIT ?
-  `;
-  const res = await env.DB.prepare(sql)
-    .bind(...args, limit)
-    .all();
-  return jsonOk({ events: res.results || [] });
+  if (wantScrolls) {
+    // 스크롤 막대는 방문자(세션)마다 가장 깊이 내려간 값 1건으로 센다(2026-12-02 사용자 승인). 예전에는
+    // 5% 더 내려갈 때마다 1건씩 세어, 끝까지 읽은 방문자도 얕은 구간에 여러 번 들어갔다.
+    // 세션이 없는 옛 기록은 1건을 방문자 1명으로 센다. 두 표 모두 최근 세션 limit 개까지만 읽는다.
+    const scrollWhere = [...where, "EventType = 'scroll'"].join(" AND ");
+    const bySession = new Map();
+    const merge = (rows) => {
+      for (const row of rows || []) {
+        const prev = bySession.get(row.k);
+        if (!prev) bySession.set(row.k, row);
+        else {
+          if (row.d > prev.d) prev.d = row.d;
+          if (row.t > prev.t) prev.t = row.t;
+        }
+      }
+    };
+    for (const [table, rowKey] of [
+      ["HeatmapPoints", "'p:' || Id"],
+      ["HeatmapEvents", "'r:' || rowid"],
+    ]) {
+      const res = await env.DB.prepare(
+        `SELECT CASE WHEN SessionId = '' THEN ${rowKey} ELSE SessionId END AS k,
+                MAX(ScrollDepthPct) AS d, MAX(CreatedAt) AS t
+           FROM ${table}
+          WHERE ${scrollWhere}
+          GROUP BY k
+          ORDER BY t DESC
+          LIMIT ?`,
+      )
+        .bind(...args, limit)
+        .all();
+      merge(res.results);
+    }
+    const sessions = Array.from(bySession.values())
+      .sort((a, b) => (a.t < b.t ? 1 : a.t > b.t ? -1 : 0))
+      .slice(0, limit);
+    for (const session of sessions) {
+      events.push({
+        EventType: "scroll",
+        XPct: null,
+        YPct: null,
+        ScrollDepthPct: session.d,
+        PageW: null,
+        PageH: null,
+      });
+    }
+  }
+
+  const payload = { ok: true, range, asOf: win.asOf, events };
+  await edgeCachePut(cacheNs, payload, win.secondsLeft, ctx);
+  return json(payload, { headers });
 }
 
-async function listPages(request, env) {
-  const sql = `
-    SELECT
-      Page,
-      SUM(CASE WHEN Device='pc' THEN 1 ELSE 0 END) AS PcEvents,
-      SUM(CASE WHEN Device='mobile' THEN 1 ELSE 0 END) AS MobileEvents,
-      SUM(CASE WHEN EventType='click' THEN 1 ELSE 0 END) AS Clicks,
-      SUM(CASE WHEN EventType='scroll' THEN 1 ELSE 0 END) AS Scrolls,
-      SUM(CASE WHEN EventType='page_view' THEN 1 ELSE 0 END) AS PageViews,
-      COUNT(DISTINCT SessionId) AS UniqueSessions,
-      MAX(CreatedAt) AS LastEventAt
-    FROM HeatmapEvents
-    WHERE IsBot = 0
-    GROUP BY Page
-    ORDER BY Clicks DESC, Scrolls DESC
-  `;
-  const eventsRes = await env.DB.prepare(sql).all();
+// 페이지 목록은 전 기간 합계라 계산할 때마다 원본 표를 처음부터 끝까지 읽는다(2026-12-02 운영 295,129행).
+// 어제까지의 합계를 그날 처음 한 번만 계산해 자정(KST)까지 엣지 캐시에 둔다. 캡처(HeatmapScreenshots)는
+// 관리자가 바로 바꾸므로 매번 읽고, 그래서 이 응답은 브라우저 캐시를 쓰지 않는다.
+// 클릭·스크롤 수는 두 표(옛 HeatmapEvents·새 HeatmapPoints)를 더한다. 방문 세션 수는 page_view 가 있는
+// HeatmapEvents 에서만 센다.
+async function listPages(request, env, ctx) {
+  const win = heatmapDayWindow("all");
+  const cacheNs = `heatmap:pages:v2:${win.today}`;
+  let pages = await edgeCacheGet(cacheNs);
+  if (!Array.isArray(pages)) {
+    const sql = `
+      SELECT
+        Page,
+        SUM(PcEvents) AS PcEvents,
+        SUM(MobileEvents) AS MobileEvents,
+        SUM(Clicks) AS Clicks,
+        SUM(Scrolls) AS Scrolls,
+        SUM(PageViews) AS PageViews,
+        SUM(UniqueSessions) AS UniqueSessions,
+        MAX(LastEventAt) AS LastEventAt
+      FROM (
+        SELECT
+          Page,
+          SUM(CASE WHEN Device='pc' THEN 1 ELSE 0 END) AS PcEvents,
+          SUM(CASE WHEN Device='mobile' THEN 1 ELSE 0 END) AS MobileEvents,
+          SUM(CASE WHEN EventType='click' THEN 1 ELSE 0 END) AS Clicks,
+          SUM(CASE WHEN EventType='scroll' THEN 1 ELSE 0 END) AS Scrolls,
+          SUM(CASE WHEN EventType='page_view' THEN 1 ELSE 0 END) AS PageViews,
+          COUNT(DISTINCT SessionId) AS UniqueSessions,
+          MAX(CreatedAt) AS LastEventAt
+        FROM HeatmapEvents
+        WHERE IsBot = 0 AND CreatedAt < ?
+        GROUP BY Page
+        UNION ALL
+        SELECT
+          Page,
+          SUM(CASE WHEN Device='pc' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN Device='mobile' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN EventType='click' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN EventType='scroll' THEN 1 ELSE 0 END),
+          0,
+          0,
+          MAX(CreatedAt)
+        FROM HeatmapPoints
+        WHERE IsBot = 0 AND CreatedAt < ?
+        GROUP BY Page
+      )
+      GROUP BY Page
+      ORDER BY Clicks DESC, Scrolls DESC
+      LIMIT ?
+    `;
+    const eventsRes = await env.DB.prepare(sql)
+      .bind(win.toUtc, win.toUtc, PAGES_LIST_LIMIT)
+      .all();
+    pages = eventsRes.results || [];
+    await edgeCachePut(cacheNs, pages, win.secondsLeft, ctx);
+  }
   const shotsRes = await env.DB.prepare(
     `SELECT Page, Device, Url, PageW, PageH, CapturedAt FROM HeatmapScreenshots`,
   ).all();
   return jsonOk({
-    pages: eventsRes.results || [],
+    pages,
     screenshots: shotsRes.results || [],
   });
 }
