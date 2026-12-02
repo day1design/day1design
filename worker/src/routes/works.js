@@ -161,16 +161,18 @@ export async function handleWorks(
     const client = url.searchParams.get("client") || "";
     const month = url.searchParams.get("month") || "";
     if (!/^\d{4}-\d{2}$/.test(month)) return jsonError(400, "bad month");
-    const all = await services.works.listAll({
-      where: { ClientId: client },
-      sort: [
-        { field: "Date", direction: "asc" },
-        { field: "CreatedAt", direction: "asc" },
-      ],
-    });
-    const items = all
-      .filter((r) => String(r.fields.Date || "").startsWith(month + "-"))
-      .map(workToJson);
+    // 그 달만 읽는다(idx_works_client_date). 예전에는 광고주의 전 기간 기록을 읽은 뒤 화면용으로 한 달만 걸렀다.
+    const [y, m] = month.split("-").map(Number);
+    const nextMonth = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+    const { results } = await env.DB.prepare(
+      `SELECT * FROM Works
+        WHERE ClientId = ? AND Date >= ? AND Date < ?
+        ORDER BY Date ASC, CreatedAt ASC
+        LIMIT 1000`,
+    )
+      .bind(client, `${month}-01`, `${nextMonth}-01`)
+      .all();
+    const items = (results || []).map((row) => workToJson({ id: row.id, fields: row }));
     return jsonOk({ items });
   }
 

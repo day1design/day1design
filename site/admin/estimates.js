@@ -142,6 +142,7 @@ function statusBadge(s) {
     "전화상담 후 미팅예약": "badge status-done",
     "전화상담 후 대기중": "badge status-contact",
     보류: "badge status-muted",
+    에디트팀: "badge status-handoff",
   };
   return `<span class="${map[s] || "badge"}">${escapeHtml(s || "—")}</span>`;
 }
@@ -1075,6 +1076,7 @@ const EST_STATUSES = [
   "전화상담 후 미팅예약",
   "전화상담 후 대기중",
   "보류",
+  "에디트팀",
 ];
 
 const CONTRACT_STATUS = "계약완료";

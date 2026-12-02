@@ -1,3 +1,4 @@
+import { cachedHasLeadingIndex, cachedTableColumns } from "./schema-cache.js";
 const MAX_WINDOW_DAYS = 366;
 const MAX_CHANNELS = 100;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -41,21 +42,13 @@ function periodBounds(startDate, endDate) {
   return { current: make(calendarStart, calendarEnd), previous: make(previousStart, previousEnd), days };
 }
 
+// 표 구조 확인은 lib/schema-cache.js 가 같은 DB 연결에서 10분 기억한다(요청마다 PRAGMA 수십 번 → 0번)
 async function tableInfo(db, table) {
-  const result = await db.prepare(`PRAGMA table_info(${safeIdentifier(table)})`).all();
-  return new Set((result?.results || []).map((row) => String(row.name)));
+  return new Set(await cachedTableColumns(db, table));
 }
 
-async function hasTenantDateIndex(db, table, tenant, date) {
-  const indexes = await db.prepare(`PRAGMA index_list(${safeIdentifier(table)})`).all();
-  for (const index of indexes?.results || []) {
-    const name = String(index.name || "");
-    if (!name) continue;
-    const columns = await db.prepare(`PRAGMA index_info(${safeIdentifier(name)})`).all();
-    const names = (columns?.results || []).map((row) => String(row.name));
-    if (names[0] === tenant && names[1] === date) return true;
-  }
-  return false;
+function hasTenantDateIndex(db, table, tenant, date) {
+  return cachedHasLeadingIndex(db, table, tenant, date);
 }
 
 async function sourceMeta(db, table, required, dateCandidates) {

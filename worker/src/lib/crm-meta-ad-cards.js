@@ -1,3 +1,4 @@
+import { cachedTableColumns } from "./schema-cache.js";
 import { dateRange } from "./crm-analytics.js";
 import { metaCreativeThumbKey } from "./crm-meta-preview.js";
 
@@ -36,15 +37,14 @@ function variants(value) {
   } catch (_) { return []; }
 }
 
+// 표 구조 확인은 lib/schema-cache.js 가 같은 DB 연결에서 10분 기억한다
 async function tableColumns(db) {
-  const result = await db.prepare(`PRAGMA table_info("MetaAdsAd")`).all();
-  return new Set(rowsOf(result).map((row) => String(row.name || "")));
+  return new Set(await cachedTableColumns(db, "MetaAdsAd"));
 }
 
 async function catalogColumns(db) {
   try {
-    const result = await db.prepare(`PRAGMA table_info("MetaAdsCreativeCatalog")`).all();
-    return new Set(rowsOf(result).map((row) => String(row.name || "")));
+    return new Set(await cachedTableColumns(db, "MetaAdsCreativeCatalog"));
   } catch (_) { return new Set(); }
 }
 

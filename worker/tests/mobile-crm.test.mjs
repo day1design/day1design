@@ -185,3 +185,32 @@ test('Android partial appointment payload uses customer CAS without separate ver
  assert.ok(sqlite.prepare("SELECT ConsultCancelledAt FROM Estimates WHERE id='estimate-1'").get().ConsultCancelledAt);
  }finally{sqlite.close();}
 });
+
+// 2026-12-02 진단 P0: 「진행중」 묶음(__progress)은 상태 14개마다 공통 조건 값을 다시 넘겨
+// 2페이지(커서 7개 추가)부터 바인드가 140개가 되어 D1 한도(100)를 넘고 500 이 났다.
+test('progress status group pages past the first page within the D1 bind limit', async () => {
+  const { sqlite, delivered, env } = await setup();
+  try {
+    const statuses = ['상담중', '견적완료', '보류', 'contacted', 'scheduled'];
+    const insert = sqlite.prepare("INSERT INTO Estimates(id,Name,Status,SubmittedAt) VALUES(?,?,?,?)");
+    for (let i = 0; i < 120; i++) insert.run(`progress-${String(i).padStart(3, '0')}`, `고객 ${i}`, statuses[i % statuses.length], `2026-09-${String(1 + (i % 28)).padStart(2, '0')}T00:00:${String(i % 60).padStart(2, '0')}Z`);
+    await handleMobileCrm(req('/api/mobile/auth/request-otp', 'POST', { email: 'gahyun.co@gmail.com' }), env);
+    const token = (await (await handleMobileCrm(req('/api/mobile/auth/verify-otp', 'POST', { email: 'gahyun.co@gmail.com', code: delivered[0].code }), env)).json()).token;
+    const db = env.DB;
+    let maxBinds = 0;
+    env.DB = { ...db, prepare(sql) { const s = db.prepare(sql); const bind = s.bind.bind(s); s.bind = (...args) => { maxBinds = Math.max(maxBinds, args.length); return bind(...args); }; return s; } };
+    const seen = [];
+    let cursor = '';
+    for (let page = 0; page < 4; page++) {
+      const res = await handleMobileCrm(req(`/api/mobile/customers?status=__progress${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`, 'GET', undefined, token), env);
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      seen.push(...body.customers.map((c) => c.id));
+      if (!body.next_cursor) break;
+      cursor = body.next_cursor;
+    }
+    assert.ok(maxBinds <= 30, `binds ${maxBinds}`);
+    const expected = sqlite.prepare("SELECT id FROM Estimates WHERE id LIKE 'progress-%' ORDER BY SubmittedAt DESC, id DESC").all().map((r) => r.id);
+    assert.deepEqual(seen, expected);
+  } finally { sqlite.close(); }
+});

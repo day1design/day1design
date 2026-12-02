@@ -5,8 +5,9 @@
 // 한 페이지·통계 숫자만 받는다. 엑셀은 워커가 CSV 를 만들어 보낸다.
 //
 // 🔴 무효화는 지우기가 아니라 버전이다. Estimates 의 INSERT·UPDATE·DELETE 마다 D1 트리거가
-// CrmDataRevisions(day1design 한 행)의 version 을 올린다(migrations/0060). 요청마다 그 한 행을
+// DomainRevisions(day1design, 'estimates') 의 version 을 올린다(migrations/0107). 요청마다 그 한 행을
 // 읽어 캐시 키·ETag 에 넣으므로, 쓰기는 버전만 올리고 다시 만드는 일은 다음 요청이 한 번만 한다.
+// (예전 CrmDataRevisions 는 광고 통계·GA4·KPI 저장도 올려서 접수가 그대로여도 색인을 다시 만들었다.)
 // caches.default.delete 는 콜로마다 따로라 다른 지역에 닿지 않지만 버전 키는 어디서나 바로 바뀐다.
 //
 // 필터·통계·배지·CSV 계산은 site/admin/estimates.js 가 전체 목록으로 하던 것과 같아야 한다.
@@ -21,7 +22,8 @@ import {
 
 const TENANT = "day1design";
 // 응답·재료의 모양이 바뀌면 올린다(캐시 키·ETag·R2 재료에 들어가 옛 것을 쓰지 않게 한다)
-const FORMAT = 1;
+// 2: 버전 출처를 DomainRevisions 로 바꿨다(옛 CrmDataRevisions 번호로 만든 캐시와 섞이지 않게).
+const FORMAT = 2;
 export const ESTIMATE_INDEX_TTL = 1800; // 버전 키라 오래 둬도 옛 값을 내지 않는다
 export const ESTIMATE_INDEX_MAX = 5000;
 export const EXPORT_MAX = 5000;
@@ -629,11 +631,22 @@ export function exportFromMaterial(material, params) {
 
 // ── D1 읽기: 모두 idx_admin_kpi_estimate_intake(CrmTenantId, SubmittedAt, id)를 거꾸로 따라 읽는다(정렬용 임시 트리 없음) ──
 export async function readListVersion(db) {
-  const row = await db
-    .prepare("SELECT version FROM CrmDataRevisions WHERE tenant_id = ?")
-    .bind(TENANT)
-    .first();
-  return Number(row?.version) || 0;
+  try {
+    const row = await db
+      .prepare(
+        "SELECT version FROM DomainRevisions WHERE tenant_id = ? AND domain = 'estimates'",
+      )
+      .bind(TENANT)
+      .first();
+    return Number(row?.version) || 0;
+  } catch {
+    // 0107 을 적용하기 전 DB. 번호 체계가 달라 같은 캐시 키를 쓰지 않도록 앞에 c 를 붙인다.
+    const row = await db
+      .prepare("SELECT version FROM CrmDataRevisions WHERE tenant_id = ?")
+      .bind(TENANT)
+      .first();
+    return `c${Number(row?.version) || 0}`;
+  }
 }
 
 async function readListedRows(db, fields, max) {

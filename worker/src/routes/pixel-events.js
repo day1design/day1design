@@ -32,11 +32,18 @@ const SOURCE_TENANT_ID = "day1design";
 // 신청서 칸별 진행은 한 방문이 여러 줄을 남기므로 상호작용 집계에서 뺀다
 const NOT_PROGRESS = "event_name <> 'FormProgress'";
 
+// 비콘 한 건은 1KB 안팎이다. 이보다 큰 본문은 읽지도 저장하지도 않는다(D1 앞의 값싼 검사).
+const PIXEL_BODY_MAX = 8 * 1024;
+
 export async function handlePixelEvents(request, env, ctx) {
   if (request.method !== "POST") return jsonError(405, "Method Not Allowed");
+  if (Number(request.headers.get("content-length") || 0) > PIXEL_BODY_MAX)
+    return jsonError(413, "payload too large");
   let body;
   try {
-    body = JSON.parse(await request.text()); // sendBeacon → text/plain
+    const text = await request.text(); // sendBeacon → text/plain
+    if (text.length > PIXEL_BODY_MAX) return jsonError(413, "payload too large");
+    body = JSON.parse(text);
   } catch {
     return jsonError(400, "invalid json");
   }

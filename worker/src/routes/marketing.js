@@ -219,16 +219,22 @@ async function listLinks(env, url) {
   const items = (results || []).map(rowToView);
 
   // 전환수 집계: Estimates.Referral === SourceLabel
-  const labels = items.map((i) => i.sourceLabel).filter(Boolean);
+  // D1 은 한 문장에 바인드 100개까지만 받으므로 링크 이름을 50개씩 나눠 batch 한 번으로 보낸다.
+  // Referral <> '' 를 같이 걸어야 부분 인덱스 idx_estimates_referral(0106)을 탄다(없으면 Estimates 전체를 훑는다).
+  const labels = [...new Set(items.map((i) => i.sourceLabel).filter(Boolean))];
   let conversionMap = {};
   if (labels.length) {
-    const placeholders = labels.map(() => "?").join(",");
-    const { results: convRows } = await env.DB.prepare(
-      `SELECT Referral AS label, COUNT(*) AS n FROM Estimates WHERE Referral IN (${placeholders}) GROUP BY Referral`,
-    )
-      .bind(...labels)
-      .all();
-    for (const r of convRows || []) conversionMap[r.label] = r.n;
+    const chunks = [];
+    for (let i = 0; i < labels.length; i += 50) chunks.push(labels.slice(i, i + 50));
+    const results = await env.DB.batch(
+      chunks.map((chunk) =>
+        env.DB.prepare(
+          `SELECT Referral AS label, COUNT(*) AS n FROM Estimates WHERE Referral IN (${chunk.map(() => "?").join(",")}) AND Referral <> '' GROUP BY Referral`,
+        ).bind(...chunk),
+      ),
+    );
+    for (const res of results || [])
+      for (const r of res?.results || []) conversionMap[r.label] = r.n;
   }
   const enriched = items.map((i) => ({
     ...i,

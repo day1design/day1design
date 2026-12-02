@@ -367,6 +367,41 @@ test("[가드] 같은 버전·같은 조건이면 304(본문 없음), 쓰기는 
   assert.equal(fresh.data.records[0].id, "recNEWNEWNEWNEW01");
 });
 
+// 2026-12-02 진단 P1: 광고 통계 한 행·GA4 스냅샷·KPI 배치가 CrmDataRevisions 를 올려서
+// 접수가 그대로여도 목록 색인(최대 5,000행)을 다시 읽었다. 이제 접수 목록은 Estimates 쓰기만 따른다.
+test("[가드] 광고 통계·GA4·KPI 저장은 접수 목록 캐시를 깨지 않는다(Estimates 쓰기만 버전을 올린다)", async () => {
+  const env = { DB: fixture(syntheticRows(120)) };
+  const a = await call(env, "/api/estimates?view=page&with=stats");
+  assert.equal(a.queries, 2);
+  const crmBefore = env.DB.sqlite.prepare("SELECT version FROM CrmDataRevisions WHERE tenant_id='day1design'").get().version;
+  env.DB.sqlite.exec("BEGIN");
+  for (let i = 0; i < 100; i++) {
+    env.DB.sqlite
+      .prepare("INSERT INTO MetaAdsDaily(id, CrmTenantId, Date, Level, EntityId) VALUES (?, 'day1design', '2026-12-01', 'ad', ?)")
+      .run(`d-${i}`, `ad-${i}`);
+  }
+  env.DB.sqlite.exec("COMMIT");
+  env.DB.sqlite.prepare("UPDATE CrmDataRevisions SET version = version + 1 WHERE tenant_id = 'day1design'").run(); // KPI 배치 완료
+  assert.ok(env.DB.sqlite.prepare("SELECT version FROM CrmDataRevisions WHERE tenant_id='day1design'").get().version > crmBefore);
+  const same = await call(env, "/api/estimates?view=page&with=stats", { headers: { "if-none-match": a.etag } });
+  assert.equal(same.res.status, 304);
+  assert.equal(same.queries, 1); // 버전 한 건만, 색인을 다시 읽지 않는다
+  assert.equal((await call(env, "/api/estimates?view=stats&tab=meta")).queries, 1);
+  // 접수 쓰기는 여전히 바로 보인다
+  env.DB.sqlite.prepare("UPDATE Estimates SET Status='보류' WHERE id = (SELECT id FROM Estimates ORDER BY id LIMIT 1)").run();
+  const after = await call(env, "/api/estimates?view=page&with=stats", { headers: { "if-none-match": a.etag } });
+  assert.equal(after.res.status, 200);
+  assert.equal(after.queries, 2);
+});
+
+test("[가드] 0107 전 DB 에서도 목록이 열리고, 옛 번호는 새 번호와 다른 캐시 키를 쓴다", async () => {
+  const env = { DB: fixture(syntheticRows(30)) };
+  env.DB.sqlite.exec("DROP TABLE DomainRevisions");
+  const res = await call(env, "/api/estimates?view=page");
+  assert.equal(res.res.status, 200);
+  assert.match(String(res.data.version), /^c\d+$/);
+});
+
 test("[가드] 엑셀: 재료는 비공개 R2 한 파일(버전 같으면 D1 0회), 바뀌면 D1 1회로 다시 만들고, 같은 조건은 304", async () => {
   const r2 = fakeR2();
   const env = { DB: fixture(syntheticRows(240)), CRM_CACHE: r2 };
@@ -379,7 +414,7 @@ test("[가드] 엑셀: 재료는 비공개 R2 한 파일(버전 같으면 D1 0�
   assert.equal(Number(first.res.headers.get("x-export-count")), page.data.total);
   assert.equal(first.queries, 2); // 버전 + 재료 1회
   assert.deepEqual(r2.ops, { get: 1, put: 1 });
-  assert.equal(r2.objects.get(EXPORT_R2_KEY).customMetadata.version, String(env.DB.sqlite.prepare("SELECT version FROM CrmDataRevisions WHERE tenant_id='day1design'").get().version));
+  assert.equal(r2.objects.get(EXPORT_R2_KEY).customMetadata.version, String(env.DB.sqlite.prepare("SELECT version FROM DomainRevisions WHERE tenant_id='day1design' AND domain='estimates'").get().version));
   const materialSql = env.DB.log.sql.find((s) => s.includes("MetaFieldData"));
   assert.doesNotMatch(materialSql, /SELECT \*|UserAgent|Fbc|Fbp/);
   const plan = env.DB.sqlite.prepare(`EXPLAIN QUERY PLAN ${materialSql}`).all(5001).map((r) => r.detail).join(" | ");

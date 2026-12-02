@@ -264,7 +264,7 @@ async function handleApi(request, env, ctx, path) {
   } else if (path === "/api/pixel-events") {
     res = await handlePixelEvents(request, env, ctx);
   } else if (path.startsWith("/api/admin/pixel-events")) {
-    res = await handlePixelEventsAdmin(request, env);
+    res = await handlePixelEventsAdmin(request, env, ctx);
   } else if (
     path === "/api/admin/health" ||
     path.startsWith("/api/admin/health/")
@@ -356,7 +356,8 @@ export default {
     const isDaily = event.cron === "0 19 * * *";
     const isQuarter = event.cron === "*/15 * * * *";
     ctx.waitUntil(runAdminKpiBatch(env).catch(() => ({ skipped: "kpi_batch_error" })));
-    ctx.waitUntil(runAdminMeetingReminders(env).catch(() => ({ skipped: "error" })));
+    // 상담 일정 알림 대기열은 위 매분 회차가 맡는다. 정각·15분에는 매분 회차와 이 회차가 같은 순간에
+    // 함께 떠서 같은 대기열을 2~3번 동시에 읽고 서로 예약을 다퉜다(2026-12-02 진단 P2).
     // 🔴 상담 리마인드는 어느 회차든 먼저 돌린다. 발송 기록을 컬럼에 남기는
     // 멱등 동작이라 여러 번 불려도 중복 발송이 없다. 특정 cron 문자열이
     // 일치할 때만 돌리게 두면, 그 비교가 어긋나는 순간 알림이 영영 안 나간다

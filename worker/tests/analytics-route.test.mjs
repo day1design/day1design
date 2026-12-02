@@ -166,10 +166,23 @@ function createVisitorDb() {
   return {
     events,
     hourly,
+    // D1 batch 처럼 문장을 차례로 실행한다(방문 한 건은 batch 한 번으로 쓴다)
+    async batch(statements) {
+      const out = [];
+      for (const statement of statements) {
+        out.push(
+          /^\s*SELECT/i.test(statement.sql)
+            ? await statement.all()
+            : await statement.run(),
+        );
+      }
+      return out;
+    },
     prepare(sql) {
       return {
         bind(...args) {
           return {
+            sql,
             async first() {
               if (
                 sql.includes("FROM VisitorIpEvents") &&
@@ -238,11 +251,15 @@ function createVisitorDb() {
                 });
                 return { meta: { changes: 1 } };
               }
-              if (sql.includes("INSERT INTO VisitorLocationIpHourly")) {
-                seen.add(seenKey(args[0], args[1], args[2]));
-                return { meta: { changes: 1 } };
+              if (sql.includes("INTO VisitorLocationIpHourly")) {
+                const key = seenKey(args[0], args[1], args[2]);
+                const fresh = !seen.has(key);
+                seen.add(key);
+                return { meta: { changes: fresh ? 1 : 0 } };
               }
               if (sql.includes("INSERT INTO VisitorLocationHourly")) {
+                // 처음 보는 IP 인지는 같은 문장 안의 EXISTS 가 VisitorLocationIpHourly 로 센다(args 7~9)
+                const unique = seen.has(seenKey(args[7], args[8], args[9])) ? 0 : 1;
                 const key = hourlyKey(args[0], args[1]);
                 const current = hourly.get(key) || {
                   HourKey: args[0],
@@ -254,17 +271,42 @@ function createVisitorDb() {
                   Timezone: args[6],
                   Visits: 0,
                   UniqueIps: 0,
-                  UpdatedAt: args[8],
+                  UpdatedAt: args[10],
                 };
                 current.Visits += 1;
-                current.UniqueIps += Number(args[7] || 0);
-                current.UpdatedAt = args[8];
+                current.UniqueIps += unique;
+                current.UpdatedAt = args[10];
                 hourly.set(key, current);
                 return { meta: { changes: 1 } };
               }
               return { meta: { changes: 0 } };
             },
             async all() {
+              if (
+                sql.includes("FROM VisitorIpEvents") &&
+                sql.includes("COUNT(DISTINCT LocationKey)") &&
+                !sql.includes("GROUP BY")
+              ) {
+                return { results: [await this.first()] };
+              }
+              if (sql.includes("GROUP BY LocationKey, substr(HourKey, 12, 2)")) {
+                const [start, end, ...keys] = args;
+                const grouped = new Map();
+                for (const row of hourly.values()) {
+                  if (row.DayKey < start || row.DayKey > end) continue;
+                  if (!keys.includes(row.LocationKey)) continue;
+                  const hour = row.HourKey.slice(11, 13);
+                  const key = `${row.LocationKey}|${hour}`;
+                  const current = grouped.get(key) || {
+                    LocationKey: row.LocationKey,
+                    Hour: hour,
+                    Visits: 0,
+                  };
+                  current.Visits += row.Visits;
+                  grouped.set(key, current);
+                }
+                return { results: Array.from(grouped.values()) };
+              }
               if (
                 sql.includes("FROM VisitorIpEvents") &&
                 sql.includes("GROUP BY LocationKey")
@@ -908,7 +950,7 @@ test("analytics summary does not call Google again for 10 minutes after a GA4 fa
   }
 });
 
-test("analytics visit stores IP-derived location in D1 and R2 archive", async () => {
+test("analytics visit stores IP-derived location in D1 with one batch and no per-visit R2 object", async () => {
   const db = createVisitorDb();
   const services = createServices();
   const waitUntil = [];
@@ -928,10 +970,19 @@ test("analytics visit stores IP-derived location in D1 and R2 archive", async ()
   assert.equal(db.events[0].IpPrefix, "203.0.113.0/24");
   assert.notEqual(db.events[0].IpHash, "");
   assert.equal(db.events[0].IP, undefined);
-  assert.equal(services.raw.length, 1);
-  assert.match(services.raw[0].key, /^analytics\/ip-checks\//);
-  assert.equal(services.raw[0].data.location.city, "Seoul");
-  assert.equal(services.raw[0].data.ipPrefix, "203.0.113.0/24");
+  // 2026-12-02: 방문마다 R2 원본을 쓰던 것을 멈췄다(같은 내용이 D1 에 있고 R2 원본을 읽는 곳이 없다)
+  assert.equal(services.raw.length, 0);
+  assert.equal(db.events[0].RawR2Key, "");
+  // 같은 시간·같은 IP 의 두 번째 방문은 방문 수만 늘고 고유 IP 는 그대로다
+  await handleAnalytics(
+    visitorRequest("Seoul", "203.0.113.45"),
+    { DB: db, JWT_SECRET },
+    { waitUntil: (task) => waitUntil.push(task) },
+    services,
+  );
+  const [row] = Array.from(db.hourly.values());
+  assert.equal(row.Visits, 2);
+  assert.equal(row.UniqueIps, 1);
 });
 
 test("visitor locations endpoint returns only the top five locations", async () => {
@@ -958,6 +1009,13 @@ test("visitor locations endpoint returns only the top five locations", async () 
     }
   }
 
+  // 지역 수와 상관없이 쿼리 2회(상위 지역 + 시간대 합계). 예전에는 1 + 지역 수(6회)였다.
+  const prepare = db.prepare.bind(db);
+  let queries = 0;
+  db.prepare = (sql) => {
+    queries += 1;
+    return prepare(sql);
+  };
   const res = await handleAnalytics(
     new Request("https://api.example.test/api/analytics/visitor-locations?range=all", {
       headers: { cookie: await adminCookie() },
@@ -967,8 +1025,10 @@ test("visitor locations endpoint returns only the top five locations", async () 
     services,
   );
   const body = await res.json();
+  db.prepare = prepare;
 
   assert.equal(res.status, 200);
+  assert.equal(queries, 2);
   assert.equal(body.topLocations.length, 5);
   assert.deepEqual(
     body.topLocations.map((row) => row.city),

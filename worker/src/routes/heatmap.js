@@ -423,8 +423,11 @@ async function trackEvents(request, env, ctx) {
     const pageW = clampInt(e.page_w, 30000);
     const pageH = clampInt(e.page_h, 100000);
     // 클릭·스크롤은 관리자 히트맵 그림만 읽으므로 HeatmapPoints 에 둔다. page_view 는 견적 출처·
-    // 고객 방문 이력·유입 분석이 읽으므로 HeatmapEvents 에 그대로 둔다. 봇 기록은 둘 다 IsBot=1 로 남긴다.
+    // 고객 방문 이력·유입 분석이 읽으므로 HeatmapEvents 에 그대로 둔다(봇 page_view 는 IsBot=1 로 남긴다).
     const isPoint = type !== "page_view";
+    // 봇의 클릭·스크롤은 저장하지 않는다. 히트맵 그림·페이지 목록 모두 IsBot = 0 만 읽어서
+    // 쓰기 비용만 들었다(2026-12-02 진단). 봇 급증 알림은 위 botCount 로 그대로 센다.
+    if (isPoint && evIsBot) continue;
     items.push({
       table: isPoint ? "points" : "events",
       row: isPoint
@@ -498,7 +501,9 @@ async function trackEvents(request, env, ctx) {
       ...buildHeatmapPointStatements(env, rowsOf("points")),
     ]);
   } catch (err) {
-    return jsonError(500, "DB error", { detail: String(err?.message || err) });
+    // 내부 오류 문구(SQL·표 이름)는 응답에 싣지 않고 로그에만 남긴다
+    console.error("[heatmap/track] DB error:", err?.message || err);
+    return jsonError(500, "DB error");
   }
 
   const rollupWrite = persistAnalyticsRollups(
@@ -531,6 +536,8 @@ async function listEvents(request, env, ctx) {
     Math.max(parseInt(url.searchParams.get("limit") || "", 10) || HEATMAP_EVENTS_LIMIT, 1),
     HEATMAP_EVENTS_LIMIT,
   );
+  // 페이지·기기를 빼면 기간 안의 좌표 전체를 훑는다. 관리자 화면은 늘 둘 다 보낸다.
+  if (!page || !device) return jsonError(400, "page and device required");
   const range = heatmapRangeParam(url);
   const win = heatmapDayWindow(range);
   const headers = { "cache-control": `private, max-age=${win.secondsLeft}` };
@@ -635,56 +642,96 @@ async function listEvents(request, env, ctx) {
 // 관리자가 바로 바꾸므로 매번 읽고, 그래서 이 응답은 브라우저 캐시를 쓰지 않는다.
 // 클릭·스크롤 수는 두 표(옛 HeatmapEvents·새 HeatmapPoints)를 더한다. 방문 세션 수는 page_view 가 있는
 // HeatmapEvents 에서만 센다.
+// 페이지 목록은 어제(KST)까지의 전 기간 합계라 하루에 한 번만 계산하면 된다. 엣지 캐시는 지역(콜로)마다
+// 따로라서, 관리자가 다른 지역에서 열면 그날 또 HeatmapEvents·HeatmapPoints 전체를 훑었다(2026-12-02 진단).
+// 계산 결과를 비공개 R2(CRM_CACHE) 한 파일에 그날 날짜와 함께 두고, 어느 지역이든 그날은 그 파일을 읽는다.
+// 같은 isolate 에 동시에 들어온 요청은 계산을 한 번만 한다.
+const HEATMAP_PAGES_R2_KEY = "admin-cache/heatmap-pages.json";
+const buildingPages = new Map();
+
+async function loadHeatmapPages(env, win) {
+  const bucket = env.CRM_CACHE;
+  if (bucket) {
+    try {
+      const object = await bucket.get(HEATMAP_PAGES_R2_KEY);
+      if (object) {
+        if (object.customMetadata?.day === win.today) {
+          const rows = await object.json();
+          if (Array.isArray(rows)) return rows;
+        } else await object.body?.cancel?.();
+      }
+    } catch {
+      /* R2 를 못 읽으면 D1 로 계산한다 */
+    }
+  }
+  if (!buildingPages.has(win.today)) {
+    const task = (async () => {
+      const sql = `
+        SELECT
+          Page,
+          SUM(PcEvents) AS PcEvents,
+          SUM(MobileEvents) AS MobileEvents,
+          SUM(Clicks) AS Clicks,
+          SUM(Scrolls) AS Scrolls,
+          SUM(PageViews) AS PageViews,
+          SUM(UniqueSessions) AS UniqueSessions,
+          MAX(LastEventAt) AS LastEventAt
+        FROM (
+          SELECT
+            Page,
+            SUM(CASE WHEN Device='pc' THEN 1 ELSE 0 END) AS PcEvents,
+            SUM(CASE WHEN Device='mobile' THEN 1 ELSE 0 END) AS MobileEvents,
+            SUM(CASE WHEN EventType='click' THEN 1 ELSE 0 END) AS Clicks,
+            SUM(CASE WHEN EventType='scroll' THEN 1 ELSE 0 END) AS Scrolls,
+            SUM(CASE WHEN EventType='page_view' THEN 1 ELSE 0 END) AS PageViews,
+            COUNT(DISTINCT SessionId) AS UniqueSessions,
+            MAX(CreatedAt) AS LastEventAt
+          FROM HeatmapEvents
+          WHERE IsBot = 0 AND CreatedAt < ?
+          GROUP BY Page
+          UNION ALL
+          SELECT
+            Page,
+            SUM(CASE WHEN Device='pc' THEN 1 ELSE 0 END),
+            SUM(CASE WHEN Device='mobile' THEN 1 ELSE 0 END),
+            SUM(CASE WHEN EventType='click' THEN 1 ELSE 0 END),
+            SUM(CASE WHEN EventType='scroll' THEN 1 ELSE 0 END),
+            0,
+            0,
+            MAX(CreatedAt)
+          FROM HeatmapPoints
+          WHERE IsBot = 0 AND CreatedAt < ?
+          GROUP BY Page
+        )
+        GROUP BY Page
+        ORDER BY Clicks DESC, Scrolls DESC
+        LIMIT ?
+      `;
+      const eventsRes = await env.DB.prepare(sql)
+        .bind(win.toUtc, win.toUtc, PAGES_LIST_LIMIT)
+        .all();
+      const rows = eventsRes.results || [];
+      if (bucket) {
+        await bucket
+          .put(HEATMAP_PAGES_R2_KEY, JSON.stringify(rows), {
+            httpMetadata: { contentType: "application/json" },
+            customMetadata: { day: win.today },
+          })
+          .catch(() => null);
+      }
+      return rows;
+    })().finally(() => buildingPages.delete(win.today));
+    buildingPages.set(win.today, task);
+  }
+  return buildingPages.get(win.today);
+}
+
 async function listPages(request, env, ctx) {
   const win = heatmapDayWindow("all");
   const cacheNs = `heatmap:pages:v2:${win.today}`;
   let pages = await edgeCacheGet(cacheNs);
   if (!Array.isArray(pages)) {
-    const sql = `
-      SELECT
-        Page,
-        SUM(PcEvents) AS PcEvents,
-        SUM(MobileEvents) AS MobileEvents,
-        SUM(Clicks) AS Clicks,
-        SUM(Scrolls) AS Scrolls,
-        SUM(PageViews) AS PageViews,
-        SUM(UniqueSessions) AS UniqueSessions,
-        MAX(LastEventAt) AS LastEventAt
-      FROM (
-        SELECT
-          Page,
-          SUM(CASE WHEN Device='pc' THEN 1 ELSE 0 END) AS PcEvents,
-          SUM(CASE WHEN Device='mobile' THEN 1 ELSE 0 END) AS MobileEvents,
-          SUM(CASE WHEN EventType='click' THEN 1 ELSE 0 END) AS Clicks,
-          SUM(CASE WHEN EventType='scroll' THEN 1 ELSE 0 END) AS Scrolls,
-          SUM(CASE WHEN EventType='page_view' THEN 1 ELSE 0 END) AS PageViews,
-          COUNT(DISTINCT SessionId) AS UniqueSessions,
-          MAX(CreatedAt) AS LastEventAt
-        FROM HeatmapEvents
-        WHERE IsBot = 0 AND CreatedAt < ?
-        GROUP BY Page
-        UNION ALL
-        SELECT
-          Page,
-          SUM(CASE WHEN Device='pc' THEN 1 ELSE 0 END),
-          SUM(CASE WHEN Device='mobile' THEN 1 ELSE 0 END),
-          SUM(CASE WHEN EventType='click' THEN 1 ELSE 0 END),
-          SUM(CASE WHEN EventType='scroll' THEN 1 ELSE 0 END),
-          0,
-          0,
-          MAX(CreatedAt)
-        FROM HeatmapPoints
-        WHERE IsBot = 0 AND CreatedAt < ?
-        GROUP BY Page
-      )
-      GROUP BY Page
-      ORDER BY Clicks DESC, Scrolls DESC
-      LIMIT ?
-    `;
-    const eventsRes = await env.DB.prepare(sql)
-      .bind(win.toUtc, win.toUtc, PAGES_LIST_LIMIT)
-      .all();
-    pages = eventsRes.results || [];
+    pages = await loadHeatmapPages(env, win);
     await edgeCachePut(cacheNs, pages, win.secondsLeft, ctx);
   }
   const shotsRes = await env.DB.prepare(

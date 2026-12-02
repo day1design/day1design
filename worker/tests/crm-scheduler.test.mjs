@@ -104,3 +104,28 @@ test('configured tenant delivery runs when global automation switch is off', asy
   assert.equal(result.tenants[0].tenant_id,'day1design');
  } finally { DB.sqlite.close(); }
 });
+
+// 2026-12-02 진단 P2: 매분 크론이 할 일 없이도 커서를 다시 쓰고(하루 2,880행+),
+// 10~24시에는 매분 대표 목록·기존 브리핑을 다시 조회했다(하루 840회+).
+test('idle minutes write no scheduler cursor and the daily briefing is checked once per day', async () => {
+ const DB=setup(); try {
+  const sqls=[]; const prepare=DB.prepare.bind(DB);
+  DB.prepare=(sql)=>{ sqls.push(sql); return prepare(sql); };
+  const env={DB,CRM_ENABLED:'true',CRM_AUTOMATION_ENABLED:'true'};
+  const cursorWrites=()=>sqls.filter((s)=>/INSERT INTO CrmSchedulerCursors/.test(s)).length;
+  const ownerReads=()=>sqls.filter((s)=>/FROM CrmUsers WHERE tenant_id=\? AND active=1 AND role='owner'/.test(s)).length;
+  await runCrmScheduled(env,{now:new Date('2026-09-09T00:30:00Z')});
+  await runCrmScheduled(env,{now:new Date('2026-09-09T00:31:00Z')});
+  assert.equal(cursorWrites(),0);
+  await runCrmScheduled(env,{now:new Date('2026-09-09T01:00:00Z')});
+  assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM CrmDailyBriefings').get().n,1);
+  assert.equal(ownerReads(),1);
+  assert.equal(cursorWrites(),1); // 오늘 브리핑 완료 표시 한 번
+  for (const minute of ['01:01','01:02','14:59']) await runCrmScheduled(env,{now:new Date(`2026-09-09T${minute}:00Z`)});
+  assert.equal(ownerReads(),1);
+  assert.equal(cursorWrites(),1);
+  await runCrmScheduled(env,{now:new Date('2026-09-10T01:00:00Z')}); // 다음 날은 다시 만든다
+  assert.equal(DB.sqlite.prepare('SELECT COUNT(*) n FROM CrmDailyBriefings').get().n,2);
+  assert.equal(ownerReads(),2);
+ } finally { DB.sqlite.close(); }
+});

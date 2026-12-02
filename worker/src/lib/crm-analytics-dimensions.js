@@ -1,3 +1,4 @@
+import { cachedHasLeadingIndex, cachedTableColumns } from "./schema-cache.js";
 const MAX_WINDOW_DAYS = 366;
 const TOP_LIMIT = 100;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -49,9 +50,10 @@ async function all(db, sql, binds = []) {
   return rowsOf(result);
 }
 
+// 표 구조 확인은 lib/schema-cache.js 가 같은 DB 연결에서 10분 기억한다(요청마다 PRAGMA 수십 번 → 0번)
 async function columns(db, table) {
   try {
-    return new Set((await all(db, `PRAGMA table_info(${identifier(table)})`)).map((row) => String(row.name || "")));
+    return new Set(await cachedTableColumns(db, table));
   } catch {
     return new Set();
   }
@@ -59,17 +61,10 @@ async function columns(db, table) {
 
 async function hasTenantDateIndex(db, table, tenant, date) {
   try {
-    const indexes = await all(db, `PRAGMA index_list(${identifier(table)})`);
-    for (const index of indexes) {
-      if (!index.name) continue;
-      const info = await all(db, `PRAGMA index_info(${identifier(index.name)})`);
-      const names = info.map((row) => String(row.name || ""));
-      if (names[0] === tenant && names[1] === date) return true;
-    }
+    return await cachedHasLeadingIndex(db, table, tenant, date);
   } catch {
     return false;
   }
-  return false;
 }
 
 async function availability(db, table, required, dates = ["CreatedAt", "created_at", "Date", "DayKey", "At"]) {
@@ -150,8 +145,12 @@ async function groupedAds(db, table, info, tenantId, range, where, idColumn, nam
     const latest = await all(db, `SELECT SnapshotDate AS snapshotDate FROM MetaAdsCreativeCatalog WHERE CrmTenantId=? ORDER BY SnapshotDate DESC LIMIT 1`, [tenantId]);
     const snapshotDate = String(latest[0]?.snapshotDate || "");
     if (!snapshotDate) return { available: true, values: values.map((row) => ({ ...row, status: null })), hasMore: rows.length > TOP_LIMIT, top: TOP_LIMIT };
-    const placeholders = values.map(() => "?").join(",");
-    const statusRows = await all(db, `SELECT ${identifier(idColumn)} AS id, MAX(CASE WHEN UPPER(Status) IN ('ACTIVE','ON') THEN 1 ELSE 0 END) AS active, MIN(CASE WHEN TRIM(Status)<>'' THEN 1 ELSE 0 END) AS authoritative FROM MetaAdsCreativeCatalog WHERE CrmTenantId=? AND SnapshotDate=? AND ${identifier(idColumn)} IN (${placeholders}) GROUP BY ${identifier(idColumn)}`, [tenantId, snapshotDate, ...values.map((row) => row.id)]);
+    // D1 은 한 문장에 바인드 100개까지다. 광고가 TOP_LIMIT(100)개면 100 + 2 개라 조회가 실패해 상태가 모두 비었다.
+    // 50개씩 나눠 묻고 합친다(문장당 최대 52개).
+    const ids = values.map((row) => row.id);
+    const chunks = [];
+    for (let i = 0; i < ids.length; i += 50) chunks.push(ids.slice(i, i + 50));
+    const statusRows = (await Promise.all(chunks.map((chunk) => all(db, `SELECT ${identifier(idColumn)} AS id, MAX(CASE WHEN UPPER(Status) IN ('ACTIVE','ON') THEN 1 ELSE 0 END) AS active, MIN(CASE WHEN TRIM(Status)<>'' THEN 1 ELSE 0 END) AS authoritative FROM MetaAdsCreativeCatalog WHERE CrmTenantId=? AND SnapshotDate=? AND ${identifier(idColumn)} IN (${chunk.map(() => "?").join(",")}) GROUP BY ${identifier(idColumn)}`, [tenantId, snapshotDate, ...chunk])))).flat();
     const statusById = new Map(statusRows.map((row) => [String(row.id), Number(row.active) > 0 ? "ACTIVE" : Number(row.authoritative) === 1 ? "OFF" : null]));
     return { available: true, values: values.map((row) => ({ ...row, status: statusById.get(row.id) ?? null })), hasMore: rows.length > TOP_LIMIT, top: TOP_LIMIT };
   } catch (_) {

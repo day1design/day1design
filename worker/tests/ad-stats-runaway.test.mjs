@@ -209,19 +209,27 @@ test("[가드] 받아오지 못한 썸네일은 기억해 두고 다음 화면 �
 
 test("[가드] 유입 퍼널은 같은 기간을 다시 세지 않는다", async () => {
   let prepares = 0;
+  let batches = 0;
   const DB = {
     prepare() {
       prepares += 1;
       const stmt = {
         bind: () => stmt,
         async all() {
-          return { results: [{ Page: "/", Cnt: 3 }] };
+          return { results: [{ rn: 1, Page: "/", Cnt: 3 }] };
         },
         async first() {
           return { Cnt: 3 };
         },
       };
       return stmt;
+    },
+    async batch(statements) {
+      batches += 1;
+      return [
+        { results: [{ rn: 1, Page: "/", Cnt: 3 }, { rn: 2, Page: "/lp/all", Cnt: 2 }] },
+        ...statements.slice(1).map(() => ({ results: [{ Cnt: 3 }] })),
+      ];
     },
   };
   const call = async () =>
@@ -237,10 +245,15 @@ test("[가드] 유입 퍼널은 같은 기간을 다시 세지 않는다", async
     ).json();
 
   const first = await call();
-  assert.equal(prepares, 4);
+  // 첫·두 번째 페이지를 한 쿼리로 세고, 세 조회를 batch 한 번으로 보낸다(예전 4쿼리·4왕복)
+  assert.equal(prepares, 3);
+  assert.equal(batches, 1);
   assert.equal(first.touches, 3);
+  assert.deepEqual(first.firstPages.map((p) => p.page), ["/"]);
+  assert.deepEqual(first.secondPages.map((p) => p.page), ["/lp/all"]);
   const second = await call();
-  assert.equal(prepares, 4, "두 번째 요청은 D1 을 부르지 않는다");
+  assert.equal(prepares, 3, "두 번째 요청은 D1 을 부르지 않는다");
+  assert.equal(batches, 1);
   assert.deepEqual(second, first);
 });
 

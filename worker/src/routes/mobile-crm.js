@@ -275,8 +275,13 @@ async function listCustomers(request, env, auth) {
   } else if (source) { predicates.push('Source=?'); binds.push(source); }
   let result;
   if(statuses){
-    const windows=statuses.map(()=>`SELECT * FROM (SELECT * FROM Estimates WHERE ${predicates.join(' AND ')} AND Status=? ORDER BY ${order} LIMIT 51)`);
-    result=await env.DB.prepare(`SELECT * FROM (${windows.join(' UNION ALL ')}) ORDER BY ${order} LIMIT 51`).bind(...statuses.flatMap(value=>[...binds,value])).all();
+    // 상태마다 색인으로 51건씩 읽어 합친다. 공통 조건은 번호 붙은 바인드(?1, ?2 …)로 한 번만 넘긴다.
+    // 예전에는 상태 14개마다 같은 값을 다시 넘겨 2페이지(커서 7개 추가)부터 바인드가 140개가 되어
+    // D1 한도(100)를 넘고 500 이 났다. 지금은 공통 최대 9개 + 상태 14개 = 23개다.
+    let n=0;
+    const shared=predicates.join(' AND ').replace(/\?/g,()=>`?${++n}`);
+    const windows=statuses.map((_,i)=>`SELECT * FROM (SELECT * FROM Estimates WHERE ${shared} AND Status=?${binds.length+i+1} ORDER BY ${order} LIMIT 51)`);
+    result=await env.DB.prepare(`SELECT * FROM (${windows.join(' UNION ALL ')}) ORDER BY ${order} LIMIT 51`).bind(...binds,...statuses).all();
   }else result=await env.DB.prepare(`SELECT * FROM Estimates WHERE ${predicates.join(' AND ')} ORDER BY ${order} LIMIT 51`).bind(...binds).all();
   const rows=result.results || [], window=rows.slice(0,50);
   const items=[];

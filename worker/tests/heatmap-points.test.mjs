@@ -114,7 +114,9 @@ function track(events, ua = "Mozilla/5.0") {
   });
 }
 
-test("click and scroll go to HeatmapPoints, page_view stays in HeatmapEvents, bots keep IsBot=1", async () => {
+// 2026-12-02 진단: 봇의 클릭·스크롤은 히트맵 그림·페이지 목록 어디서도 읽지 않아(IsBot = 0 만 읽는다)
+// 저장하지 않는다. 봇 page_view 는 유입 분석이 IsBot=1 로 거르므로 그대로 남긴다.
+test("click and scroll go to HeatmapPoints, page_view stays in HeatmapEvents, bot clicks are not stored", async () => {
   const sqlite = makeSqlite();
   const db = d1(sqlite);
   const env = { DB: db };
@@ -131,21 +133,28 @@ test("click and scroll go to HeatmapPoints, page_view stays in HeatmapEvents, bo
     {},
   );
   assert.equal((await res.json()).accepted, 3);
-  await handleHeatmap(
-    track([{ ...base, session_id: "b1", type: "click", x_pct: 0.1, y_pct: 0.1 }], "curl/8.0"),
+  const botRes = await handleHeatmap(
+    track(
+      [
+        { ...base, session_id: "b1", type: "click", x_pct: 0.1, y_pct: 0.1 },
+        { ...base, session_id: "b1", type: "scroll", scroll_depth_pct: 0.9 },
+        { ...base, session_id: "b1", type: "page_view" },
+      ],
+      "curl/8.0",
+    ),
     env,
     {},
     {},
   );
+  assert.equal((await botRes.json()).accepted, 1); // 봇 page_view 한 건만
 
-  const events = sqlite.prepare("SELECT EventType, IsBot FROM HeatmapEvents").all();
-  assert.deepEqual(events.map((r) => r.EventType), ["page_view"]);
+  const events = sqlite.prepare("SELECT EventType, IsBot FROM HeatmapEvents ORDER BY IsBot").all();
+  assert.deepEqual(events.map((r) => [r.EventType, r.IsBot]), [["page_view", 0], ["page_view", 1]]);
   const points = sqlite
     .prepare("SELECT EventType, IsBot, SessionId, XPct, ScrollDepthPct FROM HeatmapPoints ORDER BY SessionId, EventType")
     .all()
     .map((r) => ({ ...r }));
   assert.deepEqual(points, [
-    { EventType: "click", IsBot: 1, SessionId: "b1", XPct: 0.1, ScrollDepthPct: null },
     { EventType: "click", IsBot: 0, SessionId: "s1", XPct: 0.5, ScrollDepthPct: null },
     { EventType: "scroll", IsBot: 0, SessionId: "s1", XPct: null, ScrollDepthPct: 0.4 },
   ]);
@@ -409,4 +418,47 @@ test("heatmap point reads use the primary key without a sort", () => {
     .map((r) => r.detail)
     .join(" | ");
   assert.match(first, /SEARCH HeatmapPoints USING PRIMARY KEY \(Page=\? AND Device=\? AND EventType=\?\)/);
+});
+
+// 2026-12-02 진단: 페이지 목록은 지역(콜로)별 엣지 캐시뿐이라 관리자가 다른 지역에서 열면 그날 또
+// 두 표 전체를 훑었다. 이제 계산 결과를 비공개 R2 한 파일에 그날 날짜와 함께 두고 어느 지역이든 그 파일을 읽는다.
+test("heatmap page list is computed once a day across regions, and events need page and device", async () => {
+  const sqlite = makeSqlite();
+  const db = d1(sqlite);
+  const objects = new Map();
+  const CRM_CACHE = {
+    async get(key) {
+      const o = objects.get(key);
+      return o ? { customMetadata: o.meta, json: async () => JSON.parse(o.body), body: { cancel() {} } } : null;
+    },
+    async put(key, body, opts = {}) {
+      objects.set(key, { body, meta: opts.customMetadata || {} });
+    },
+  };
+  sqlite
+    .prepare("INSERT INTO HeatmapPoints(Page, Device, EventType, CreatedAt, Id, IsBot) VALUES ('/lp/all','mobile','click','2020-01-01T00:00:00.000Z','p1',0)")
+    .run();
+  const jwt = await signJwt({ sub: "admin" }, "hm-secret", 3600);
+  const env = { DB: db, JWT_SECRET: "hm-secret", CRM_CACHE };
+  const get = (path) =>
+    handleHeatmap(
+      new Request(`https://api.example.test${path}`, { headers: { cookie: `day1_admin=${encodeURIComponent(jwt)}` } }),
+      env,
+      { waitUntil() {} },
+      {},
+    );
+  const pageReads = () => db.log.filter((sql) => /FROM HeatmapPoints[\s\S]*GROUP BY Page/.test(sql)).length;
+
+  const first = await (await get("/api/heatmap/pages")).json();
+  assert.equal(first.pages[0].Page, "/lp/all");
+  assert.equal(pageReads(), 1);
+  // 다른 지역: 엣지 캐시가 비어 있어도 R2 파일을 읽는다
+  globalThis.caches.default.match = async () => null;
+  const second = await (await get("/api/heatmap/pages")).json();
+  assert.deepEqual(second.pages, first.pages);
+  assert.equal(pageReads(), 1);
+
+  assert.equal((await get("/api/heatmap/events?page=%2Flp%2Fall")).status, 400);
+  assert.equal((await get("/api/heatmap/events?device=pc")).status, 400);
+  assert.equal((await get("/api/heatmap/events?page=%2Flp%2Fall&device=mobile&range=all")).status, 200);
 });

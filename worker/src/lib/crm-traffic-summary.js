@@ -1,3 +1,4 @@
+import { cachedHasLeadingIndex, cachedTableColumns } from "./schema-cache.js";
 import { dateRange } from "./crm-analytics.js";
 
 const ALLOWED_TENANT = "day1design";
@@ -114,21 +115,13 @@ export async function persistCrmGa4Snapshot(db, { tenantId, propertyId, startDat
   return { id: recordId, tenant_id: ALLOWED_TENANT, source_kind: GA4_SOURCE_KIND, source_id: String(propertyId), startDate, endDate, createdAt };
 }
 
+// 표 구조 확인은 lib/schema-cache.js 가 같은 DB 연결에서 10분 기억한다(요청마다 PRAGMA 수십 번 → 0번)
 async function tableColumns(db, table) {
-  const result = await db.prepare(`PRAGMA table_info(${safeIdentifier(table)})`).all();
-  return new Set(rowsOf(result).map((row) => String(row.name)));
+  return new Set(await cachedTableColumns(db, table));
 }
 
-async function hasTenantDateIndex(db, table, tenant, date) {
-  const indexes = await db.prepare(`PRAGMA index_list(${safeIdentifier(table)})`).all();
-  for (const index of rowsOf(indexes)) {
-    const name = String(index.name || "");
-    if (!name) continue;
-    const columns = await db.prepare(`PRAGMA index_info(${safeIdentifier(name)})`).all();
-    const names = rowsOf(columns).map((row) => String(row.name));
-    if (names[0] === tenant && names[1] === date) return true;
-  }
-  return false;
+function hasTenantDateIndex(db, table, tenant, date) {
+  return cachedHasLeadingIndex(db, table, tenant, date);
 }
 
 async function sourceMeta(db) {

@@ -38,26 +38,33 @@ export async function runCrmScheduled(env, { now = new Date(), pushSend = null }
     const tenantBriefingEnabled = tenantAutomationEnabled || (pushEnabled && pushTenants.has(tenant.id));
     const deliveryAdapter = tenantConfigured ? tenantDeliveryAdapter : legacyDeliveryAdapter;
     let result={processed:0,next_cursor:null};
+    // 매분 돈다. 이 테넌트의 커서 두 개(리마인드 진행·오늘 브리핑 완료)를 한 번에 읽고,
+    // 값이 바뀐 때만 쓴다. 예전에는 할 일이 없어도 매분 커서를 다시 써서 하루 수천 행을 썼다.
+    const reminderKey='reminders:'+tenant.id, briefingKey='briefing:'+tenant.id;
+    const cursors=new Map(((await db.prepare('SELECT key,cursor FROM CrmSchedulerCursors WHERE key IN (?,?)').bind(reminderKey,briefingKey).all()).results || []).map((row)=>[row.key,row.cursor]));
     if (tenantAutomationEnabled) {
-      const key='reminders:'+tenant.id;
-      const progress=await db.prepare('SELECT cursor FROM CrmSchedulerCursors WHERE key=?').bind(key).first();
-      result=await runAppointmentAutomation(db,{tenantId:tenant.id,now,limit:20,cursor:progress?.cursor || null,deliveryAdapter,minimumDueAt:tenantConfigured ? tenantActivationAt : null});
-      await db.prepare('INSERT INTO CrmSchedulerCursors(key,cursor,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET cursor=excluded.cursor,updated_at=excluded.updated_at').bind(key,result.next_cursor,at).run();
+      const previous=cursors.get(reminderKey) ?? null;
+      result=await runAppointmentAutomation(db,{tenantId:tenant.id,now,limit:20,cursor:previous || null,deliveryAdapter,minimumDueAt:tenantConfigured ? tenantActivationAt : null});
+      if ((result.next_cursor ?? null) !== previous) await db.prepare('INSERT INTO CrmSchedulerCursors(key,cursor,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET cursor=excluded.cursor,updated_at=excluded.updated_at').bind(reminderKey,result.next_cursor ?? null,at).run();
     }
     let push=null;
     const appNotifications = await createDueAppointmentNotifications(db, { tenantId: tenant.id, now, limit: 50 });
     if (pushEnabled) {
       push=await processPushBatch(db,{env,tenantId:tenant.id,now,send:pushSend || undefined});
     }
-    if(tenantBriefingEnabled && kst.getUTCHours()>=10){
+    // 일간 브리핑은 하루 한 번이면 된다. 오늘 대표 전원에게 만들었으면 커서에 날짜를 남기고
+    // 그날 남은 시간(10~24시, 매분)에는 대표 목록·기존 브리핑 조회를 다시 하지 않는다.
+    if(tenantBriefingEnabled && kst.getUTCHours()>=10 && cursors.get(briefingKey)!==date){
       const owners=(await db.prepare("SELECT id FROM CrmUsers WHERE tenant_id=? AND active=1 AND role='owner' ORDER BY id LIMIT 21").bind(tenant.id).all()).results || [];
       if(owners.length>20)throw new Error('briefing_owner_limit');
       const yesterday=new Date(kst.getTime()-86400000).toISOString().slice(0,10);
       for(const owner of owners) await createDailyBriefing(db,{tenantId:tenant.id,recipientId:owner.id,date,startDate:yesterday,endDate:yesterday,createdAt:now,now});
+      if(owners.length) await db.prepare('INSERT INTO CrmSchedulerCursors(key,cursor,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET cursor=excluded.cursor,updated_at=excluded.updated_at').bind(briefingKey,date,at).run();
     }
     summaries.push({tenant_id:tenant.id,processed:result.processed,app_notifications:appNotifications,push});
   }
-  await db.prepare("INSERT INTO CrmSchedulerCursors(key,cursor,updated_at) VALUES('tenants',?,?) ON CONFLICT(key) DO UPDATE SET cursor=excluded.cursor,updated_at=excluded.updated_at").bind(tenants.length>5?tenants[4].id:null,at).run();
+  const nextTenantCursor=tenants.length>5?tenants[4].id:null;
+  if ((state?.cursor ?? null) !== nextTenantCursor) await db.prepare("INSERT INTO CrmSchedulerCursors(key,cursor,updated_at) VALUES('tenants',?,?) ON CONFLICT(key) DO UPDATE SET cursor=excluded.cursor,updated_at=excluded.updated_at").bind(nextTenantCursor,at).run();
   let platformPush = null;
   if (pushEnabled) platformPush = await processPlatformSubscriptionPushBatch(db, { env, now, send: pushSend || undefined });
   return {enabled:true,tenants:summaries,platform_push:platformPush};
