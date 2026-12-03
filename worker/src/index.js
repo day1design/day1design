@@ -52,6 +52,12 @@ import { notifyTelegram, notifyInfra } from "./lib/telegram.js";
 import { runNaverSaCron } from "./lib/naver-sa.js";
 import { checkNaverGfaStale, handleNaverGfaIngest } from "./routes/naver-gfa.js";
 import { handleNaverAdsSummary } from "./routes/naver-ads.js";
+import {
+  checkContentStatusStale,
+  handleContentStatusCover,
+  handleContentStatusGet,
+  handleContentStatusIngest,
+} from "./routes/content-status.js";
 import { createServices } from "./lib/services.js";
 import { accessDenied, authorizeRequest } from "./lib/access.js";
 import { queueAudit } from "./lib/audit-log.js";
@@ -188,6 +194,12 @@ async function handleApi(request, env, ctx, path) {
     } else {
       res = await handleMetaFormSchema(request, env, ctx, services);
     }
+  } else if (path === "/api/content-status/ingest") {
+    // 데이원 맥1 콘텐츠 배포현황 수집기(서버-서버, 시크릿 헤더) — 하루 1회 화면 데이터 저장·실패 보고
+    res = await handleContentStatusIngest(request, env);
+  } else if (path === "/api/content-status/cover") {
+    // 같은 수집기가 새 표지만 올린다(공개 R2, 내용 해시 이름)
+    res = await handleContentStatusCover(request, env);
   } else if (path === "/api/naver-gfa/ingest") {
     // 데이원 맥1 GFA 수집기(서버-서버, 시크릿 헤더) — 일별 성과 저장·실패 보고
     res = await handleNaverGfaIngest(request, env);
@@ -254,6 +266,9 @@ async function handleApi(request, env, ctx, path) {
     res = await handleAudit(request, env);
   } else if (path.startsWith("/api/meta-ads")) {
     res = await handleMetaAds(request, env, ctx);
+  } else if (path === "/api/content-status") {
+    // 관리자 「콘텐츠 배포현황」: 맥1 이 하루 1회 올린 저장본 한 파일(ETag/304)
+    res = await handleContentStatusGet(request, env);
   } else if (path === "/api/naver-ads/summary") {
     // 관리자 「네이버 광고」 화면 요약 (관리자 인증, 기간별 10분 캐시)
     res = await handleNaverAdsSummary(request, env, ctx);
@@ -379,6 +394,8 @@ export default {
     if (event.cron === "0 * * * *") {
       // 네이버 GFA: 수집은 데이원 맥1이 한다. 여기서는 마지막 성공이 30시간을 넘으면 하루 한 번 알린다.
       ctx.waitUntil(checkNaverGfaStale(env).catch(() => ({ skipped: "naver_gfa_stale_error" })));
+      // 콘텐츠 배포현황: KST 14시 회차에서만 저장본이 30시간 넘게 묵었는지 본다(하루 최대 1회 알림).
+      ctx.waitUntil(checkContentStatusStale(env).catch(() => ({ skipped: "content_status_stale_error" })));
       ctx.waitUntil(
         runNaverSaCron(env).catch((e) =>
           notifyInfra(

@@ -70,6 +70,10 @@ export function classifyAccess(request, opts = {}) {
     return { role: "integration", method, path };
   }
   // 데이원 맥1 GFA 수집기도 서버-서버라 Origin 이 없다. 시크릿 헤더 검증은 naver-gfa.js 가 한다
+  // 데이원 맥1 콘텐츠 배포현황 수집기도 같다. 시크릿 헤더 검증은 content-status.js 가 한다
+  if (path === "/api/content-status/ingest" || path === "/api/content-status/cover") {
+    return { role: "integration", method, path };
+  }
   if (path === "/api/naver-gfa/ingest") {
     return { role: "integration", method, path };
   }
@@ -140,6 +144,10 @@ export function classifyAccess(request, opts = {}) {
   }
 
   // 관리자 「네이버 광고」 요약(검색광고·GFA·자체 측정). 라우트는 index.js 에서 연결한다
+  // 관리자 「콘텐츠 배포현황」 조회. 라우트는 index.js, 인증은 content-status.js
+  if (path === "/api/content-status") {
+    return { role: "admin", method, path };
+  }
   if (path === "/api/naver-ads" || path.startsWith("/api/naver-ads/")) {
     return { role: "admin", method, path };
   }

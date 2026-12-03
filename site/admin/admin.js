@@ -385,6 +385,13 @@ const MENU = [
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8.5 16.5v-9l7 9v-9"/></svg>',
   },
   {
+    nav: "content-status",
+    href: "content-status",
+    label: "콘텐츠 배포현황",
+    shortLabel: "배포",
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M8 14.5l2.5 2.5 5-5"/></svg>',
+  },
+  {
     nav: "kpi",
     href: "kpi",
     label: "KPI",
@@ -434,7 +441,7 @@ const MENU = [
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12h4l2-5 4 11 2-6h6"/></svg>',
   },
 ];
-const ADMIN_MENU_ORDER = ["home", "hero", "portfolio", "analytics", "meta-ads", "naver-ads", "kpi", "estimates", "calendar", "meeting-settings"];
+const ADMIN_MENU_ORDER = ["home", "hero", "portfolio", "analytics", "meta-ads", "naver-ads", "content-status", "kpi", "estimates", "calendar", "meeting-settings"];
 MENU.sort((a, b) => {
   const ai = ADMIN_MENU_ORDER.indexOf(a.nav);
   const bi = ADMIN_MENU_ORDER.indexOf(b.nav);
