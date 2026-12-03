@@ -841,6 +841,7 @@ test("바이럴 utm_source 3종은 리퍼러가 인스타·스레드·네이버 
     ["viral-insta", "instagram.com", "viral_insta", "바이럴 인스타"],
     ["viral-thread", "www.threads.com", "viral_threads", "바이럴 스레드"],
     ["viral-page", "m.facebook.com", "viral_page", "바이럴 페이지"],
+    ["viral-clip", "m.naver.com", "viral_clip", "바이럴 클립"],
   ];
   for (const [utmSource, referrer, key, label] of cases) {
     const { res, created } = await submit({
@@ -890,6 +891,32 @@ test("utm_source 가 없거나 바이럴 값과 다르면 인스타·스레드·
     pageViews: [],
   });
   assert.equal(created[0].Source, "meta");
+});
+
+test("신규 블로그 글 안 링크(UTM 없음)는 리퍼러 경로의 블로그 아이디로 첫 출처가 바이럴 블로그다", async () => {
+  const { created } = await submit({
+    fields: { ...BASE_FIELDS },
+    ua: SAFARI_IOS_UA,
+    pageViews: [
+      {
+        CreatedAt: new Date(Date.now() - 60_000).toISOString(),
+        EventType: "page_view",
+        Page: "/lp/mag",
+        Referrer: "m.blog.naver.com",
+        RefPath: "/day1design_project1/224501653087",
+      },
+    ],
+  });
+  assert.equal(created[0].FirstSource, "viral_blog");
+  // 다른 블로그 글에서 온 방문은 예전대로 Naver 다
+  const other = await submit({
+    fields: { ...BASE_FIELDS },
+    ua: SAFARI_IOS_UA,
+    pageViews: [
+      { CreatedAt: new Date(Date.now() - 60_000).toISOString(), EventType: "page_view", Page: "/lp/mag", Referrer: "m.blog.naver.com", RefPath: "/day1_design/224472938215" },
+    ],
+  });
+  assert.equal(other.created[0].FirstSource, "naver");
 });
 
 test("방문 경로: 바이럴 링크로 온 회차는 '바이럴 ○○ (gn-mag) · 매거진 랜딩'으로 적는다", async () => {

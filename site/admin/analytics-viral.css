@@ -1,0 +1,104 @@
+/* 유입통계 · 바이럴 유입 카드 (2026-12-04) — analytics-viral.js */
+.viral-section .panel-head h3 .badge-source {
+  vertical-align: middle;
+}
+.viral-bar,
+.viral-rec-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+.viral-csv {
+  margin-left: auto;
+  padding: 6px 14px;
+  font-size: 12px;
+}
+.viral-table-wrap {
+  margin-top: 12px;
+  overflow-x: auto;
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius);
+}
+.viral-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.viral-table th {
+  background: #fafbfc;
+  color: var(--c-text-sub);
+  font-size: 11px;
+  font-weight: 500;
+  text-align: left;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--c-border);
+  white-space: nowrap;
+}
+.viral-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--c-border-soft);
+  vertical-align: middle;
+}
+.viral-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.viral-table .num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.viral-rec td:not(.viral-from) {
+  white-space: nowrap;
+}
+.viral-table a {
+  color: var(--c-brand);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.viral-ch {
+  font-weight: 600;
+  white-space: nowrap;
+}
+.viral-link {
+  font-size: 12px;
+  color: var(--c-text-sub);
+  min-width: 220px;
+}
+.viral-spark {
+  display: block;
+}
+.viral-dim {
+  color: var(--c-text-muted);
+}
+.viral-empty {
+  text-align: center;
+  color: var(--c-text-muted);
+  padding: 28px 0;
+}
+.viral-note {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--c-text-muted);
+}
+.viral-rec-head {
+  margin-top: 28px;
+}
+.viral-rec-head h4 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.viral-rec-head .seg {
+  margin-left: auto;
+}
+.viral-more-wrap {
+  display: flex;
+  justify-content: center;
+  margin-top: 12px;
+}
+/* .btn 의 display 가 hidden 속성을 덮지 않게 한다 */
+.viral-section [hidden] {
+  display: none !important;
+}

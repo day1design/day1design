@@ -59,6 +59,7 @@ import { ensureNewCustomerNotification } from "../lib/crm-automation.js";
 import { lookupLandingAdNames } from "../lib/meta-ad-names.js";
 import { createContract, listContracts, validateMeetingBuffer } from "../lib/admin-meetings.js";
 import { adminMeetingOutboxAvailable, cancelStaleMeetingNotifications, enqueueMeetingNotifications } from "../lib/admin-meeting-notifications.js";
+import { viralUtmFromReferrer } from "../lib/viral-sources.js";
 
 const CACHE_TTL = 30;
 const ESTIMATE_RATE_LIMIT_PER_HOUR = 60;
@@ -101,6 +102,7 @@ const SOURCE_LABELS = {
   viral_insta: "바이럴 인스타",
   viral_threads: "바이럴 스레드",
   viral_page: "바이럴 페이지",
+  viral_clip: "바이럴 클립",
   meta: "Meta",
   google: "Google",
   naver: "Naver",
@@ -119,6 +121,7 @@ const SOURCE_LABELS = {
 //   인스타·스레드·네이버 블로그 안에서 눌러 리퍼러가 instagram.com·threads.com·m.blog.naver.com
 //   이어도 바이럴로 센다.
 //   viral-page 는 바이럴 Facebook 페이지(2026-11-30). facebook.com 리퍼러·fbclid 가 붙어도 Meta 로 세지 않는다.
+//   viral-clip 은 신규 네이버 클립 @day1design_1st 프로필 링크(/r/vr-cl-mag, 2026-12-04).
 // - naver-gfa: 네이버 성과형 디스플레이 광고(GFA, /lp/all, utm_campaign gfa-conv, 2026-11-26).
 //   naver 가 들어 있어 검색·블로그 유입과 같은 naver 로 합쳐지던 것을 광고 출처로 따로 센다.
 const EXACT_UTM_SOURCES = new Map([
@@ -126,6 +129,7 @@ const EXACT_UTM_SOURCES = new Map([
   ["viral-insta", "viral_insta"],
   ["viral-thread", "viral_threads"],
   ["viral-page", "viral_page"],
+  ["viral-clip", "viral_clip"],
   ["naver-gfa", "naver_gfa"],
 ]);
 
@@ -266,8 +270,9 @@ async function fetchFirstTouch(env, sessionId) {
           String(r.Referrer || "") !== "" || String(r.UtmSource || "") !== "",
       ) || visitAsc[0];
     if (!row) return empty;
+    // 신규 블로그 글 안 링크는 UTM 이 없다 — 리퍼러 경로에 블로그 아이디가 있으면 신규 블로그로 센다
     const norm = normalizeEstimateAttribution({
-      utm_source: row.UtmSource || "",
+      utm_source: row.UtmSource || viralUtmFromReferrer(row.Referrer, row.RefPath),
       utm_medium: row.UtmMedium || "",
       campaign: row.UtmCampaign || "",
       source: row.Referrer || "",

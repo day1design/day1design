@@ -171,6 +171,14 @@ test("[가드] 바이럴 utm_source 3종은 정확히 일치하면 바이럴 채
     classifyTrafficSource({ source: "viral-blog", medium: "", channelGroup: "" }).name,
     "바이럴 블로그",
   );
+  // 신규 네이버 클립 프로필 링크(2026-12-04, /r/vr-cl-mag): 네이버 단서가 같이 실려도 바이럴 클립이다
+  assert.equal(ch("viral-clip"), "viral_clip");
+  assert.equal(ch(" Viral-Clip "), "viral_clip");
+  assert.equal(g("viral-clip", "m.naver.com", "Organic Social"), "viral_clip");
+  assert.equal(
+    classifyTrafficSource({ source: "viral-clip", medium: "", channelGroup: "" }).name,
+    "바이럴 클립",
+  );
 });
 
 test("[가드] 바이럴 utm_source 가 없거나 다르면 예전 판정 그대로다", () => {
@@ -183,6 +191,7 @@ test("[가드] 바이럴 utm_source 가 없거나 다르면 예전 판정 그대
   assert.equal(ch("viral-threads"), "threads");
   assert.equal(ch("viral-blog-naver"), "naver");
   assert.notEqual(ch("viral-pages"), "viral_page");
+  assert.notEqual(ch("viral-clips"), "viral_clip");
   assert.equal(ch("m.facebook.com"), "facebook");
 });
 

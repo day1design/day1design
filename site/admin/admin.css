@@ -986,6 +986,10 @@
   background: #eaeff6;
   color: #4a6185;
 }
+.src-viral_clip {
+  background: #e7f0ee;
+  color: #3f6b62;
+}
 .src-referral,
 .src-other {
   background: #f1f5f9;
@@ -1956,6 +1960,9 @@
 }
 .bar-viral_page {
   background: #6b83a6;
+}
+.bar-viral_clip {
+  background: #5e8c82;
 }
 .bar-referral,
 .bar-other {

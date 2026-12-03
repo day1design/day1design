@@ -158,7 +158,7 @@ test("[가드] 채널 표는 관리자 화면 배지와 같은 표다", () => {
   const client = clientChannelRules();
   assert.deepEqual(JSON.parse(JSON.stringify(client.SOURCE_LABEL_MAP)), {
     homepage: "홈페이지", manual: "직접 등록", instagram_official: "인스타 오피셜", instagram_mkt: "인스타 마케팅",
-    viral_blog: "바이럴 블로그", viral_insta: "바이럴 인스타", viral_threads: "바이럴 스레드", viral_page: "바이럴 페이지",
+    viral_blog: "바이럴 블로그", viral_insta: "바이럴 인스타", viral_threads: "바이럴 스레드", viral_page: "바이럴 페이지", viral_clip: "바이럴 클립",
     meta: "Meta", google: "Google", naver: "Naver", naver_gfa: "네이버 GFA", youtube: "YouTube", kakao: "Kakao",
     referral: "Referral", other: "기타",
   });

@@ -14,6 +14,7 @@ import {
   kstKeysFromIso,
   kstRangeToUtc,
 } from "../lib/analytics-rollups.js";
+import { viralUtmFromReferrer } from "../lib/viral-sources.js";
 
 // 히트맵은 빈도가 높아 일반 폼 rate-limit(10/h)보다 관대
 const HEATMAP_RATE_LIMIT_PER_HOUR = 1000;
@@ -412,6 +413,9 @@ async function trackEvents(request, env, ctx) {
     const utmSource = safeStr(e?.utm?.source, 100);
     const utmMedium = safeStr(e?.utm?.medium, 100);
     const utmCampaign = safeStr(e?.utm?.campaign, 100);
+    // 신규 블로그 글 안 링크는 UTM 없이 들어온다. 원본(HeatmapEvents)은 그대로 두고 집계 행에만 viral-blog 를 채워
+    // 유입 집계와 「바이럴 유입」 카드가 신규 블로그로 센다(viral-sources.js).
+    const viralUtm = utmSource ? "" : viralUtmFromReferrer(refHost, refPath);
     const inflowApp = safeInflowApp(e.inflow_app);
     const evIsBot = uaBot || isSpoofedSearch(refHost, country) ? 1 : 0;
     if (evIsBot) {
@@ -469,8 +473,8 @@ async function trackEvents(request, env, ctx) {
         region,
         city,
         referrer: refHost,
-        utmSource,
-        utmMedium,
+        utmSource: utmSource || viralUtm,
+        utmMedium: viralUtm ? "referral" : utmMedium,
         utmCampaign,
         createdAt: nowIso,
         isBot: evIsBot === 1,
