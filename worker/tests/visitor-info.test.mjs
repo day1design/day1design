@@ -190,6 +190,11 @@ test("광고 출처: 접수카드용 describeAdSource", () => {
     }).creative,
     "광고 A",
   );
+  // 이름표에 있는 소재 코드는 광고 이름으로(12-03 신규소재-랜딩), 없는 코드는 예전처럼 N-4
+  const lp = (MetaAdset) => describeAdSource({ Source: "meta", UtmCampaign: "lp-all", MetaAdset }).creative;
+  assert.equal(lp("i1"), "261203_신규소재-랜딩_정사각이미지");
+  assert.equal(lp("F1"), "261203_신규소재-랜딩_정지형릴스");
+  assert.equal(lp("n4"), "N-4");
   // Meta 가 아니면 null
   assert.equal(describeAdSource({ Source: "naver" }), null);
   assert.equal(describeAdSource(null), null);

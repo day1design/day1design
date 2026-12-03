@@ -409,8 +409,19 @@ export function landingCampaignLabel(utmCampaign) {
   return label ? `${label} 랜딩 (${code})` : code;
 }
 
-// 소재 코드(utm_content s1~s3·p1~p3)는 광고 이름 표기(S-1·P-3)로 보여 준다.
+// 소재 코드 → 광고 이름. 광고 이름에 코드가 들어 있지 않은 소재만 적는다(2026-12-03 사용자:
+// "utm 코드가 찍혀도 지금 변경된 제목으로 보이게"). 새 소재를 이름만 붙여 만들면 여기에 한 줄 더한다.
+const CREATIVE_NAMES = {
+  i1: "261203_신규소재-랜딩_정사각이미지",
+  c1: "261203_신규소재-랜딩_캐러셀",
+  r1: "261203_신규소재-랜딩_릴스",
+  f1: "261203_신규소재-랜딩_정지형릴스",
+};
+
+// 소재 코드(utm_content s1~s3·p1~p3)는 광고 이름 표기(S-1·P-3)로 보여 준다. 이름표에 있는 코드는 광고 이름으로.
 export function formatCreativeCode(value) {
+  const name = CREATIVE_NAMES[String(value || "").trim().toLowerCase()];
+  if (name) return name;
   return String(value || "")
     .trim()
     .replace(/^([a-z])(\d+)$/i, (_, a, n) => `${a.toUpperCase()}-${n}`);
