@@ -69,6 +69,11 @@ export function classifyAccess(request, opts = {}) {
   if (path === "/api/brief" || path.startsWith("/api/brief/")) {
     return { role: "integration", method, path };
   }
+  // 서치콘솔 AI 수집기(데이원 맥미니1)도 서버 간 호출이라 Origin 이 없다.
+  // 시크릿 헤더(X-Gsc-Ai-Secret) 검증은 gsc-ai.js 가 한다
+  if (path === "/api/gsc-ai" || path.startsWith("/api/gsc-ai/")) {
+    return { role: "integration", method, path };
+  }
   // 데이원 맥1 GFA 수집기도 서버-서버라 Origin 이 없다. 시크릿 헤더 검증은 naver-gfa.js 가 한다
   // 데이원 맥1 콘텐츠 배포현황 수집기도 같다. 시크릿 헤더 검증은 content-status.js 가 한다
   if (path === "/api/content-status/ingest" || path === "/api/content-status/cover") {

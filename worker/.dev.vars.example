@@ -8,6 +8,7 @@ GOOGLE_CLIENT_ID=your-google-oauth-client-id
 GOOGLE_CLIENT_SECRET=your-google-oauth-client-secret
 GA4_REFRESH_TOKEN=your-google-analytics-readonly-refresh-token
 GSC_REFRESH_TOKEN=your-search-console-refresh-token
+GSC_AI_INGEST_SECRET=your-gsc-ai-ingest-shared-secret
 TELEGRAM_BOT_TOKEN=your-telegram-bot-token
 TELEGRAM_CHAT_ID=your-telegram-chat-id
 GMAIL_CLIENT_ID=your-gmail-oauth-client-id

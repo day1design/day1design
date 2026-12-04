@@ -2269,3 +2269,4 @@ async function collectSearchConsole(env, siteUrl, refreshToken, range) {
 // 이름을 그대로 export 하지 않는 이유는, 이 두 함수가 브리프 전용이라는 사실을
 // 호출부에서 읽히게 하기 위해서다. 인증은 brief.js 가 시크릿으로 따로 한다.
 export { getSummary as briefSummary, getFunnel as briefFunnel };
+export { googleAccessToken, gscRefreshToken, hasOauth };

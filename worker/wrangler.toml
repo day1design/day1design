@@ -79,6 +79,7 @@ zone_name = "day1design.co.kr"
 #   wrangler secret put GOOGLE_CLIENT_SECRET
 #   wrangler secret put GA4_REFRESH_TOKEN
 #   wrangler secret put GSC_REFRESH_TOKEN
+#   wrangler secret put GSC_AI_INGEST_SECRET   # 맥미니1 서치콘솔 AI 수집기 → POST /api/gsc-ai/ingest 의 X-Gsc-Ai-Secret 헤더
 #   wrangler secret put TELEGRAM_BOT_TOKEN
 #   wrangler secret put TELEGRAM_CHAT_ID
 #   wrangler secret put GMAIL_CLIENT_ID
