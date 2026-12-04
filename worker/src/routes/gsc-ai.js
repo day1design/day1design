@@ -1,12 +1,15 @@
 // 구글 서치콘솔 생성형 AI 보고서(AI 개요·AI 모드) 수신과 관리자 요약.
 //
 // 서치콘솔 API 는 AI 노출·클릭을 주지 않는다(2026-12-04 공식 discovery 확인). 그래서 데이원
-// 맥미니1 수집기가 서치콘솔 화면 표를 읽어 POST /api/gsc-ai/ingest 로 보내고, 워커는 같은 요청
-// 안에서 같은 기간의 구글 웹검색 전체를 서치콘솔 API 로 받아 AI 비중의 분모로 저장한다.
-// 관리자 화면은 GET /api/analytics/gsc-ai 로 기간 요약을 읽는다.
+// 맥미니1 수집기가 서치콘솔 화면 표를 날짜별로 읽어 보낸다. 수집기는 먼저 GET /api/gsc-ai/state
+// 로 마지막 저장일(lastDay)을 받고, 그 뒤 날짜와 서치콘솔이 나중에 고치는 최근 며칠(revisitDays)만
+// POST /api/gsc-ai/ingest 에 kind "daily" 로 보낸다. 워커는 같은 요청 안에서 받은 날짜 범위의
+// 구글 웹검색 전체를 서치콘솔 API 로 받아 AI 비중의 분모로 저장한다.
+// 관리자 화면은 GET /api/analytics/gsc-ai 로 선택 기간의 합계를 읽는다.
 //
-// 저장은 전부 기본키 기준 교체라 수집기가 같은 기간을 다시 보내도 행이 늘지 않는다.
-// 행마다 D1 을 따로 부르면 Free 플랜 subrequest 50 한도에 걸리므로 batch 로 묶는다.
+// 쓰기는 값이 바뀐 행만 한다. 같은 요청을 다시 보내면 수신 기록 1행 말고는 아무것도 쓰지 않는다.
+// 날짜·표마다 행을 JSON 하나로 묶어 json_each 로 넣으므로 D1 호출 수가 행 수에 비례해 늘지 않고,
+// 그 문장들도 batch 로 묶어 Free 플랜 subrequest 50 한도 안에서 끝난다.
 
 import { jsonError, jsonOk } from "../lib/response.js";
 import { timingSafeEqual, verifyAdmin } from "../lib/auth.js";
@@ -15,20 +18,35 @@ import { notifyInfra } from "../lib/telegram.js";
 import { googleAccessToken, gscRefreshToken, hasOauth } from "./analytics.js";
 
 const INGEST_PATH = "/api/gsc-ai/ingest";
-const MAX_BODY_BYTES = 1_000_000;
+const STATE_PATH = "/api/gsc-ai/state";
+const KIND = "daily";
+// 서치콘솔은 최근 2~3일 값을 나중에 고친다. 수집기는 lastDay 앞 7일부터 다시 보낸다(넉넉히 덮음)
+const REVISIT_DAYS = 7; // 서치콘솔이 나중에 고치는 최근 값을 넉넉히 덮는다(사용자 지시 2026-12-04 「안정적으로 7일이내로 하자」)
+const MAX_BODY_BYTES = 2_000_000;
 const MAX_KEY_LENGTH = 500;
 const MAX_REASON_LENGTH = 200;
 const MAX_WEB_KEY_LENGTH = 2000;
-const LIMITS = { days: 500, pages: 1000, countries: 300, devices: 20 };
-const KINDS = new Set(["rolling", "monthly"]);
-const AI_DIMS = ["page", "country", "device"];
+const LIMITS = { days: 100, rows: 1000 };
+// 수신 필드 → 저장 Dim
+const AI_TABLES = [
+  ["pages", "page"],
+  ["countries", "country"],
+  ["devices", "device"],
+];
 const BATCH_SIZE = 100;
 const DEFAULT_SITE_URL = "https://day1design.co.kr/";
 const GSC_FETCH_TIMEOUT_MS = 10000;
+const WEB_PAGE_ROW_LIMIT = 25000;
 const DEFAULT_SUMMARY_DAYS = 30;
 const MAX_SUMMARY_DAYS = 500;
 const SUMMARY_CACHE_TTL_SECONDS = 86400;
-const SNAPSHOT_ROW_LIMIT = 3000;
+// 요약 표 행 수 상한. web_page 는 AI 인용 페이지에 웹검색 노출을 붙이는 용도라 노출 순 상위만 읽는다
+const BREAKDOWN_LIMITS = {
+  page: 1000,
+  country: 300,
+  device: 20,
+  web_page: 3000,
+};
 const COMMUNITY_TITLE_CHUNK = 90;
 const KST_OFFSET_MS = 9 * 3600000;
 
@@ -96,10 +114,16 @@ function ctr(clicks, impressions) {
   return impressions > 0 ? Number((clicks / impressions).toFixed(4)) : 0;
 }
 
+// batch 로 나눠 실행하고 실제로 바뀐 행 수를 더해 돌려준다
 async function runBatches(env, statements) {
+  let changed = 0;
   for (let i = 0; i < statements.length; i += BATCH_SIZE) {
-    await env.DB.batch(statements.slice(i, i + BATCH_SIZE));
+    const results = await env.DB.batch(statements.slice(i, i + BATCH_SIZE));
+    for (const result of results || []) {
+      changed += Number(result?.meta?.changes || 0);
+    }
   }
+  return changed;
 }
 
 function waitOrRun(ctx, promise) {
@@ -108,19 +132,47 @@ function waitOrRun(ctx, promise) {
   else return guarded;
 }
 
-// ── 수신 ────────────────────────────────────────────────────
+// ── 수집기 경로(/api/gsc-ai/*) ──────────────────────────────
 
-export async function handleGscAiIngest(request, env, ctx) {
+export async function handleGscAiCollector(request, env, ctx) {
   const path = new URL(request.url).pathname.replace(/\/+$/, "");
-  if (path !== INGEST_PATH) return jsonError(404, "Not Found");
-  if (request.method !== "POST") return jsonError(405, "Method Not Allowed");
+  if (path === STATE_PATH) return handleState(request, env);
+  if (path === INGEST_PATH) return handleIngest(request, env, ctx);
+  return jsonError(404, "Not Found");
+}
 
-  // 시크릿이 없으면 열어 두지 않고 막는다. 조건부 인증은 사고의 지름길이다
+// 시크릿이 없으면 열어 두지 않고 막는다. 조건부 인증은 사고의 지름길이다
+function denyCollector(request, env) {
   if (!env.GSC_AI_INGEST_SECRET) return jsonError(500, "Not configured");
   const given = request.headers.get("x-gsc-ai-secret") || "";
   if (!timingSafeEqual(given, String(env.GSC_AI_INGEST_SECRET))) {
     return jsonError(401, "Unauthorized");
   }
+  return null;
+}
+
+// 마지막 저장일 = daily 수신이 AI 수치를 저장한 마지막 날. daily 는 받은 날을 모두 GscDaily 'ai' 에도
+// 쓰므로 평소에는 그 MAX(Day) 와 같다. GscDaily 를 직접 보지 않는 이유는 0110 의 rolling 수신이 남긴
+// 행에 날짜별 표가 없어서다. 그 행을 세면 수집기가 처음 몰아 받기를 나눠 보낼 때 첫 묶음 뒤
+// lastDay 가 rolling 의 마지막 날로 건너뛰어 중간 날짜의 표가 비게 된다.
+// daily 저장 기록이 없으면 null 이고, 수집기는 처음부터 다시 받는다.
+// runaway-ok: MAX 라 결과는 1행이고 (Status, Id) 인덱스로 성공 기록만 읽는다(하루 1행)
+const STATE_SQL = `SELECT MAX(PeriodEnd) AS LastDay
+    FROM GscAiIngestLog
+   WHERE Status = 'ok' AND Kind = 'daily' AND PeriodEnd <> ''`;
+
+async function handleState(request, env) {
+  if (request.method !== "GET") return jsonError(405, "Method Not Allowed");
+  const denied = denyCollector(request, env);
+  if (denied) return denied;
+  const row = await env.DB.prepare(STATE_SQL).first();
+  return jsonOk({ lastDay: row?.LastDay || null, revisitDays: REVISIT_DAYS });
+}
+
+async function handleIngest(request, env, ctx) {
+  if (request.method !== "POST") return jsonError(405, "Method Not Allowed");
+  const denied = denyCollector(request, env);
+  if (denied) return denied;
   if (!validateContentType(request)) {
     return jsonError(415, "Unsupported Media Type");
   }
@@ -161,17 +213,21 @@ export async function handleGscAiIngest(request, env, ctx) {
     return recordCollectorFailure(env, ctx, input, receivedAt);
   }
 
-  const aiRows =
-    input.days.length +
-    input.pages.length +
-    input.countries.length +
-    input.devices.length;
+  const period = {
+    periodStart: input.days[0]?.date || "",
+    periodEnd: input.days.at(-1)?.date || "",
+  };
 
+  let aiChanged;
   try {
-    await runBatches(env, buildAiStatements(env, input, receivedAt));
+    aiChanged = await runBatches(
+      env,
+      buildAiStatements(env, input.days, receivedAt),
+    );
   } catch (e) {
     await writeLog(env, {
       ...input,
+      ...period,
       receivedAt,
       status: "failed",
       reason: `d1_failed:${safeCode(e)}`,
@@ -190,27 +246,41 @@ export async function handleGscAiIngest(request, env, ctx) {
   }
 
   // 구글 웹검색 전체는 AI 비중의 분모다. 실패해도 AI 수치는 이미 저장됐으므로
-  // 성공으로 두고 이유만 기록한다(다음 날 수집 때 다시 받는다)
+  // 성공으로 두고 이유만 기록한다(같은 날짜는 다음 수집의 다시 받는 구간에 다시 들어온다)
+  let webChanged = 0;
   let webReason = "";
-  try {
-    const web = await collectWebSearch(env, input);
-    if (web.status === "ok") {
-      await runBatches(env, buildWebStatements(env, input, web, receivedAt));
-    } else {
-      webReason = `web_${web.status}`;
+  if (input.days.length) {
+    try {
+      const web = await collectWebSearch(
+        env,
+        period.periodStart,
+        period.periodEnd,
+      );
+      if (web.status === "ok") {
+        webChanged = await runBatches(
+          env,
+          buildWebStatements(env, web, receivedAt),
+        );
+        if (web.truncated) webReason = "web_page_truncated";
+      } else {
+        webReason = `web_${web.status}`;
+      }
+    } catch (e) {
+      webReason = `web_failed:${safeCode(e)}`;
     }
-  } catch (e) {
-    webReason = `web_failed:${safeCode(e)}`;
   }
 
+  // Rows = 이번 요청이 실제로 바꾼 행 수(AI + 웹검색). 같은 요청을 다시 보내면 0 이다
+  const changed = aiChanged + webChanged;
   await writeLog(env, {
     ...input,
+    ...period,
     receivedAt,
     status: "ok",
     reason: webReason,
-    rows: aiRows,
+    rows: changed,
   });
-  return jsonOk({ rows: aiRows });
+  return jsonOk({ days: input.days.length, changed });
 }
 
 async function recordCollectorFailure(env, ctx, input, receivedAt) {
@@ -219,24 +289,20 @@ async function recordCollectorFailure(env, ctx, input, receivedAt) {
     receivedAt,
     status: "failed",
   });
-  const period =
-    input.periodStart && input.periodEnd
-      ? `${input.periodStart} ~ ${input.periodEnd}`
-      : "-";
   await waitOrRun(
     ctx,
     notifyInfra(
       env,
       `<b>[day1design/gsc-ai]</b> ⚠️ 서치콘솔 AI 수집 실패\n` +
         `이유: ${escapeHtml(input.reason)}\n` +
-        `종류: ${input.kind || "-"} · 기간: ${period}\n` +
+        `종류: ${input.kind || "-"}\n` +
         `수집 시각: ${input.collectedAt || "-"}\n` +
         `수신 시각: ${receivedAt}` +
         (logged ? "" : "\n수신 기록 저장도 실패했습니다"),
     ),
   );
   if (!logged) return jsonError(500, "Save failed");
-  return jsonOk({ rows: 0 });
+  return jsonOk({ days: 0, changed: 0 });
 }
 
 async function writeLog(env, entry) {
@@ -281,112 +347,87 @@ function parseCollectedAt(value) {
   return Number.isFinite(ms) ? new Date(ms).toISOString() : "";
 }
 
-function parseRows(value, name, limit, keyField) {
-  if (value === undefined || value === null) return { ok: true, rows: [] };
-  if (!Array.isArray(value) || value.length > limit) return bad(name);
+// 표 하나를 [key, clicks, impressions] 배열로 바꾼다. 빈 배열은 그날 그 표에 행이 없다는 뜻이라
+// 받되(노출 0인 날), 표 자체가 빠지면 저장된 행을 지울지 판단할 수 없으므로 받지 않는다.
+// 같은 key 가 두 번 오면 재전송 때 두 값이 번갈아 써지므로 받지 않는다
+function parseRows(value, name) {
+  if (!Array.isArray(value) || value.length > LIMITS.rows) return bad(name);
   const rows = [];
+  const keys = new Set();
   for (let i = 0; i < value.length; i += 1) {
     const row = value[i];
     if (!isPlainObject(row)) return bad(`${name}[${i}]`);
-    const key =
-      keyField === "date"
-        ? row.date
-        : typeof row.key === "string"
-          ? row.key.trim()
-          : "";
-    if (
-      keyField === "date" ? !isDate(key) : !key || key.length > MAX_KEY_LENGTH
-    ) {
-      return bad(`${name}[${i}].${keyField}`);
-    }
+    const key = typeof row.key === "string" ? row.key.trim() : "";
+    if (!key || key.length > MAX_KEY_LENGTH) return bad(`${name}[${i}].key`);
+    if (keys.has(key)) return bad(`${name}[${i}].duplicate`);
+    keys.add(key);
     if (!isCount(row.clicks) || !isCount(row.impressions)) {
       return bad(`${name}[${i}].counts`);
     }
-    rows.push({ key, clicks: row.clicks, impressions: row.impressions });
+    rows.push([key, row.clicks, row.impressions]);
   }
   return { ok: true, rows };
 }
 
 export function parseIngest(body) {
   if (!isPlainObject(body)) return bad("body");
-  const { status, kind } = body;
+  const { status } = body;
   if (status !== "ok" && status !== "failed") return bad("status");
 
   const out = {
     status,
     kind: "",
-    collectedAt: "",
-    periodStart: "",
-    periodEnd: "",
+    collectedAt: parseCollectedAt(body.collectedAt),
     reason: "",
     days: [],
-    pages: [],
-    countries: [],
-    devices: [],
   };
 
-  // 실패 보고는 화면을 읽지 못한 상태라 이유만 있으면 된다. 나머지는 형식이 맞을 때만 남긴다
+  // 실패 보고는 화면을 읽지 못한 상태라 이유만 있으면 된다
   if (status === "failed") {
     out.reason = cleanReason(body.reason) || "unknown";
-    if (KINDS.has(kind)) out.kind = kind;
-    out.collectedAt = parseCollectedAt(body.collectedAt);
-    if (isDate(body.periodStart)) out.periodStart = body.periodStart;
-    if (isDate(body.periodEnd)) out.periodEnd = body.periodEnd;
+    if (body.kind === KIND) out.kind = KIND;
     return { ok: true, value: out };
   }
 
-  if (!KINDS.has(kind)) return bad("kind");
-  out.kind = kind;
-  out.collectedAt = parseCollectedAt(body.collectedAt);
+  if (body.kind !== KIND) return bad("kind");
+  out.kind = KIND;
   if (!out.collectedAt) return bad("collectedAt");
-  if (!isDate(body.periodStart)) return bad("periodStart");
-  if (!isDate(body.periodEnd)) return bad("periodEnd");
-  if (body.periodStart > body.periodEnd) return bad("period");
-  out.periodStart = body.periodStart;
-  out.periodEnd = body.periodEnd;
+  if (!Array.isArray(body.days) || body.days.length > LIMITS.days) {
+    return bad("days");
+  }
 
-  // 수집기는 실패 때 totals 를 null 로 보낸다. 값이 있을 때만 형식을 본다
-  if (body.totals !== undefined && body.totals !== null) {
-    const t = body.totals;
-    if (!isPlainObject(t) || !isCount(t.clicks) || !isCount(t.impressions)) {
-      return bad("totals");
+  const seen = new Set();
+  for (let i = 0; i < body.days.length; i += 1) {
+    const day = body.days[i];
+    const at = `days[${i}]`;
+    if (!isPlainObject(day) || !isDate(day.date)) return bad(`${at}.date`);
+    if (seen.has(day.date)) return bad(`${at}.duplicate`);
+    seen.add(day.date);
+    if (!isCount(day.clicks) || !isCount(day.impressions)) {
+      return bad(`${at}.counts`);
     }
+    const parsedDay = {
+      date: day.date,
+      clicks: day.clicks,
+      impressions: day.impressions,
+    };
+    for (const [field] of AI_TABLES) {
+      const rows = parseRows(day[field], `${at}.${field}`);
+      if (!rows.ok) return rows;
+      parsedDay[field] = rows.rows;
+    }
+    out.days.push(parsedDay);
   }
-
-  const days = parseRows(body.days, "days", LIMITS.days, "date");
-  if (!days.ok) return days;
-  const pages = parseRows(body.pages, "pages", LIMITS.pages, "key");
-  if (!pages.ok) return pages;
-  const countries = parseRows(
-    body.countries,
-    "countries",
-    LIMITS.countries,
-    "key",
-  );
-  if (!countries.ok) return countries;
-  const devices = parseRows(body.devices, "devices", LIMITS.devices, "key");
-  if (!devices.ok) return devices;
-
-  // 표가 전부 비어 있는 ok 는 받지 않는다. rolling 교체가 기존 표를 빈 값으로 지워 버린다
-  if (
-    !days.rows.length &&
-    !pages.rows.length &&
-    !countries.rows.length &&
-    !devices.rows.length
-  ) {
-    return bad("empty");
-  }
-
-  out.days = days.rows;
-  out.pages = pages.rows;
-  out.countries = countries.rows;
-  out.devices = devices.rows;
+  out.days.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
   return { ok: true, value: out };
 }
 
-// 값이 바뀐 날만 쓴다. 수집기는 매일 최근 3개월을 통째로 다시 보낸다
+// 일별 합계. 날짜 여러 개를 JSON 하나로 받아 값이 바뀐 날만 쓴다.
+// INSERT ... SELECT 뒤의 ON CONFLICT 는 WHERE 가 있어야 조인 구문과 헷갈리지 않는다(SQLite 규칙)
 const DAILY_UPSERT_SQL = `INSERT INTO GscDaily (Day, Surface, Clicks, Impressions, UpdatedAt)
-  VALUES (?, ?, ?, ?, ?)
+  SELECT json_extract(value, '$[0]'), ?, json_extract(value, '$[1]'),
+         json_extract(value, '$[2]'), ?
+    FROM json_each(?) WHERE true
   ON CONFLICT(Day, Surface) DO UPDATE SET
     Clicks = excluded.Clicks,
     Impressions = excluded.Impressions,
@@ -394,78 +435,86 @@ const DAILY_UPSERT_SQL = `INSERT INTO GscDaily (Day, Surface, Clicks, Impression
   WHERE GscDaily.Clicks IS NOT excluded.Clicks
      OR GscDaily.Impressions IS NOT excluded.Impressions`;
 
-const BREAKDOWN_INSERT_SQL = `INSERT INTO GscAiBreakdown
-    (Kind, PeriodStart, PeriodEnd, Dim, KeyName, Clicks, Impressions, UpdatedAt)
-  VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  ON CONFLICT(Kind, PeriodStart, Dim, KeyName) DO UPDATE SET
-    PeriodEnd = excluded.PeriodEnd,
+// 날짜 하나·표 하나의 행. 값이 바뀐 행만 쓴다
+const DAY_ROWS_UPSERT_SQL = `INSERT INTO GscAiDayBreakdown
+    (Day, Dim, KeyName, Clicks, Impressions, UpdatedAt)
+  SELECT ?, ?, json_extract(value, '$[0]'), json_extract(value, '$[1]'),
+         json_extract(value, '$[2]'), ?
+    FROM json_each(?) WHERE true
+  ON CONFLICT(Day, Dim, KeyName) DO UPDATE SET
     Clicks = excluded.Clicks,
     Impressions = excluded.Impressions,
-    UpdatedAt = excluded.UpdatedAt`;
+    UpdatedAt = excluded.UpdatedAt
+  WHERE GscAiDayBreakdown.Clicks IS NOT excluded.Clicks
+     OR GscAiDayBreakdown.Impressions IS NOT excluded.Impressions`;
 
-// rolling 은 최근 3개월 스냅샷 하나만 둔다(기간이 매일 하루씩 밀리므로 지우고 다시 넣는다).
-// monthly 는 같은 달만 교체하고 다른 달은 계속 쌓는다
-function deleteSnapshotStatement(env, input, dims) {
-  const placeholders = dims.map(() => "?").join(", ");
-  if (input.kind === "rolling") {
-    return env.DB.prepare(
-      `DELETE FROM GscAiBreakdown WHERE Kind = 'rolling' AND Dim IN (${placeholders})`,
-    ).bind(...dims);
-  }
-  return env.DB.prepare(
-    `DELETE FROM GscAiBreakdown WHERE Kind = 'monthly' AND PeriodStart = ? AND Dim IN (${placeholders})`,
-  ).bind(input.periodStart, ...dims);
-}
+// 이번에 오지 않은 key 는 그날 그 표에서 지운다. 지울 것이 없으면 0행이다
+const DAY_ROWS_DELETE_SQL = `DELETE FROM GscAiDayBreakdown
+  WHERE Day = ? AND Dim = ?
+    AND KeyName NOT IN (SELECT value FROM json_each(?))`;
 
-function breakdownStatement(env, input, dim, row, now) {
-  return env.DB.prepare(BREAKDOWN_INSERT_SQL).bind(
-    input.kind,
-    input.periodStart,
-    input.periodEnd,
-    dim,
-    row.key,
-    row.clicks,
-    row.impressions,
+function dailyStatement(env, surface, rows, now) {
+  return env.DB.prepare(DAILY_UPSERT_SQL).bind(
+    surface,
     now,
+    JSON.stringify(rows),
   );
 }
 
-export function buildAiStatements(env, input, now) {
-  const statements = input.days.map((row) =>
-    env.DB.prepare(DAILY_UPSERT_SQL).bind(
-      row.key,
-      "ai",
-      row.clicks,
-      row.impressions,
-      now,
-    ),
-  );
-  statements.push(deleteSnapshotStatement(env, input, AI_DIMS));
-  for (const row of input.pages) {
-    statements.push(breakdownStatement(env, input, "page", row, now));
+function dayRowsStatements(env, day, dim, rows, now, { keepMissing } = {}) {
+  const statements = [];
+  if (!keepMissing) {
+    statements.push(
+      env.DB.prepare(DAY_ROWS_DELETE_SQL).bind(
+        day,
+        dim,
+        JSON.stringify(rows.map((row) => row[0])),
+      ),
+    );
   }
-  for (const row of input.countries) {
-    statements.push(breakdownStatement(env, input, "country", row, now));
-  }
-  for (const row of input.devices) {
-    statements.push(breakdownStatement(env, input, "device", row, now));
+  if (rows.length) {
+    statements.push(
+      env.DB.prepare(DAY_ROWS_UPSERT_SQL).bind(
+        day,
+        dim,
+        now,
+        JSON.stringify(rows),
+      ),
+    );
   }
   return statements;
 }
 
-function buildWebStatements(env, input, web, now) {
-  const statements = web.daily.map((row) =>
-    env.DB.prepare(DAILY_UPSERT_SQL).bind(
-      row.key,
-      "web",
-      row.clicks,
-      row.impressions,
+export function buildAiStatements(env, days, now) {
+  if (!days.length) return [];
+  const statements = [
+    dailyStatement(
+      env,
+      "ai",
+      days.map((day) => [day.date, day.clicks, day.impressions]),
       now,
     ),
-  );
-  statements.push(deleteSnapshotStatement(env, input, ["web_page"]));
-  for (const row of web.pages) {
-    statements.push(breakdownStatement(env, input, "web_page", row, now));
+  ];
+  for (const day of days) {
+    for (const [field, dim] of AI_TABLES) {
+      statements.push(
+        ...dayRowsStatements(env, day.date, dim, day[field], now),
+      );
+    }
+  }
+  return statements;
+}
+
+function buildWebStatements(env, web, now) {
+  if (!web.daily.length) return [];
+  const statements = [dailyStatement(env, "web", web.daily, now)];
+  for (const [date] of web.daily) {
+    const rows = [...(web.pagesByDay.get(date)?.values() || [])];
+    statements.push(
+      ...dayRowsStatements(env, date, "web_page", rows, now, {
+        keepMissing: web.truncated,
+      }),
+    );
   }
   return statements;
 }
@@ -488,38 +537,50 @@ async function queryGsc(token, siteUrl, body) {
   return Array.isArray(data?.rows) ? data.rows : [];
 }
 
-function gscRow(row) {
-  return {
-    key: String(row?.keys?.[0] || ""),
-    clicks: Math.max(0, Math.round(Number(row?.clicks) || 0)),
-    impressions: Math.max(0, Math.round(Number(row?.impressions) || 0)),
-  };
+function gscCounts(row) {
+  return [
+    Math.max(0, Math.round(Number(row?.clicks) || 0)),
+    Math.max(0, Math.round(Number(row?.impressions) || 0)),
+  ];
 }
 
-// 같은 기간의 구글 웹검색 전체를 일별·페이지별로 받는다. 외부 호출은 토큰 1 + 조회 2 로 끝난다
-async function collectWebSearch(env, input) {
+// 받은 날짜 범위의 구글 웹검색 전체를 일별·날짜×페이지별로 받는다.
+// 외부 호출은 토큰 1 + 조회 2 로 끝난다. 날짜별 행 삭제는 서치콘솔이 그날 값을 준 날에만 하고,
+// 페이지 조회가 행 상한에 닿아 잘렸을 수 있으면 지우지 않고 넣기만 한다
+async function collectWebSearch(env, startDate, endDate) {
   const refreshToken = gscRefreshToken(env);
-  if (!hasOauth(env, refreshToken)) {
-    return { status: "not_configured", daily: [], pages: [] };
-  }
+  if (!hasOauth(env, refreshToken)) return { status: "not_configured" };
   const siteUrl = String(env.GSC_SITE_URL || DEFAULT_SITE_URL).trim();
   const token = await googleAccessToken(env, refreshToken);
-  const base = {
-    startDate: input.periodStart,
-    endDate: input.periodEnd,
-    type: "web",
-    dataState: "all",
-  };
+  const base = { startDate, endDate, type: "web", dataState: "all" };
   const [dailyRows, pageRows] = await Promise.all([
     queryGsc(token, siteUrl, { ...base, dimensions: ["date"], rowLimit: 1000 }),
-    queryGsc(token, siteUrl, { ...base, dimensions: ["page"], rowLimit: 1000 }),
+    queryGsc(token, siteUrl, {
+      ...base,
+      dimensions: ["date", "page"],
+      rowLimit: WEB_PAGE_ROW_LIMIT,
+    }),
   ]);
+
+  const daily = [];
+  for (const row of dailyRows) {
+    const date = row?.keys?.[0];
+    if (isDate(date)) daily.push([date, ...gscCounts(row)]);
+  }
+  const dates = new Set(daily.map(([date]) => date));
+  const pagesByDay = new Map();
+  for (const row of pageRows) {
+    const date = row?.keys?.[0];
+    const key = String(row?.keys?.[1] || "");
+    if (!dates.has(date) || !key || key.length > MAX_WEB_KEY_LENGTH) continue;
+    if (!pagesByDay.has(date)) pagesByDay.set(date, new Map());
+    pagesByDay.get(date).set(key, [key, ...gscCounts(row)]);
+  }
   return {
     status: "ok",
-    daily: dailyRows.map(gscRow).filter((row) => isDate(row.key)),
-    pages: pageRows
-      .map(gscRow)
-      .filter((row) => row.key && row.key.length <= MAX_WEB_KEY_LENGTH),
+    daily,
+    pagesByDay,
+    truncated: pageRows.length >= WEB_PAGE_ROW_LIMIT,
   };
 }
 
@@ -542,10 +603,11 @@ export async function handleGscAiSummary(request, env, ctx) {
   if (!range) return jsonError(400, "Invalid range");
 
   // 수치는 수집기가 하루 한 번 보낼 때만 바뀐다. 마지막 수신 번호를 버전으로 넣어
-  // 다음 수신 전까지 같은 기간은 다시 계산하지 않는다. 날짜를 넣는 이유는 staleDays 때문이다
+  // 다음 수신 전까지 같은 기간은 다시 계산하지 않는다. 날짜를 넣는 이유는 staleDays 때문이다.
+  // v2 = 표를 선택 기간 합계로 바꾼 판(0111). 배포 직후 v1 의 3개월 표가 남지 않게 한다
   const cache = globalThis.caches?.default;
   const cacheKey = new Request(
-    `https://gsc-ai-summary.internal/v1?v=${version}&today=${today}&start=${range.start}&end=${range.end}`,
+    `https://gsc-ai-summary.internal/v2?v=${version}&today=${today}&start=${range.start}&end=${range.end}`,
   );
   if (cache) {
     try {
@@ -617,14 +679,23 @@ function sourceCase(source) {
   return `COUNT(DISTINCT CASE WHEN ${cond} THEN SessionId END) AS ${source.key}`;
 }
 
+// 표 하나의 선택 기간 합계. (Dim, Day) 인덱스로 기간만 읽고 노출 순 상위만 돌려준다
+const BREAKDOWN_SUM_SQL = `SELECT KeyName, SUM(Clicks) AS Clicks, SUM(Impressions) AS Impressions
+    FROM GscAiDayBreakdown
+   WHERE Dim = ? AND Day BETWEEN ? AND ?
+   GROUP BY KeyName
+   ORDER BY Impressions DESC, Clicks DESC
+   LIMIT ?`;
+
 async function computeSummary(env, range, lastDataDate, today) {
   const { start, end } = range;
   const length = start <= end ? diffDays(start, end) + 1 : 0;
   const prevEnd = shiftDate(start, -1);
   const prevStart = shiftDate(prevEnd, -(length - 1));
+  const dims = Object.keys(BREAKDOWN_LIMITS);
 
   // runaway-ok: 아래 두 합계는 기간 조건 + 주·구분 GROUP BY 라 결과가 주 수 × 2 행을 넘지 않는다
-  const [weeklyRes, prevRes, latestRes, lastOkRes, snapshotRes] =
+  const [weeklyRes, prevRes, latestRes, lastOkRes, ...dimRes] =
     await env.DB.batch([
       env.DB.prepare(
         `SELECT CAST((julianday(Day) - julianday(?)) / 7 AS INTEGER) AS W,
@@ -647,10 +718,13 @@ async function computeSummary(env, range, lastDataDate, today) {
         `SELECT ReceivedAt, CollectedAt
            FROM GscAiIngestLog WHERE Status = 'ok' ORDER BY Id DESC LIMIT 1`,
       ),
-      env.DB.prepare(
-        `SELECT PeriodStart, PeriodEnd, Dim, KeyName, Clicks, Impressions
-           FROM GscAiBreakdown WHERE Kind = 'rolling'
-          LIMIT ${SNAPSHOT_ROW_LIMIT}`,
+      ...dims.map((dim) =>
+        env.DB.prepare(BREAKDOWN_SUM_SQL).bind(
+          dim,
+          start,
+          end,
+          BREAKDOWN_LIMITS[dim],
+        ),
       ),
     ]);
 
@@ -707,7 +781,10 @@ async function computeSummary(env, range, lastDataDate, today) {
       : null,
   };
 
-  const breakdown = await buildBreakdown(env, snapshotRes?.results || []);
+  const rowsByDim = Object.fromEntries(
+    dims.map((dim, i) => [dim, dimRes[i]?.results || []]),
+  );
+  const breakdown = await buildBreakdown(env, rowsByDim, range);
   const external = await collectExternal(env, range);
 
   return {
@@ -800,28 +877,11 @@ async function communityTitles(env, idxList) {
   return titles;
 }
 
-async function buildBreakdown(env, rows) {
-  // rolling 스냅샷은 하나만 남지만, 교체 도중 끊긴 경우를 대비해 가장 최근 기간만 쓴다
-  const aiRows = rows.filter((row) => AI_DIMS.includes(row.Dim));
-  let periodStart = null;
-  let periodEnd = null;
-  for (const row of aiRows) {
-    if (
-      periodEnd === null ||
-      row.PeriodEnd > periodEnd ||
-      (row.PeriodEnd === periodEnd && row.PeriodStart > periodStart)
-    ) {
-      periodStart = row.PeriodStart;
-      periodEnd = row.PeriodEnd;
-    }
-  }
-  const current = aiRows.filter(
-    (row) => row.PeriodStart === periodStart && row.PeriodEnd === periodEnd,
-  );
-
-  const aiPages = mergeByPath(current.filter((row) => row.Dim === "page"));
-  // 웹검색 페이지 표는 수신 때마다 통째로 바뀌므로 기간이 하루 어긋나도 그대로 맞춘다
-  const webPages = mergeByPath(rows.filter((row) => row.Dim === "web_page"));
+// 표는 모두 선택 기간의 날짜별 행을 합친 값이다. 기간 시작이 마지막 집계일보다 뒤라
+// 기간이 비어 있으면 periodStart·periodEnd 를 null 로 둔다
+async function buildBreakdown(env, rowsByDim, range) {
+  const aiPages = mergeByPath(rowsByDim.page);
+  const webPages = mergeByPath(rowsByDim.web_page);
   const titles = await communityTitles(
     env,
     [...aiPages.values()].map((page) => page.idx).filter(Boolean),
@@ -843,12 +903,13 @@ async function buildBreakdown(env, rows) {
     })
     .sort((a, b) => b.impressions - a.impressions || b.clicks - a.clicks);
 
+  const hasPeriod = range.start <= range.end;
   return {
-    periodStart,
-    periodEnd,
+    periodStart: hasPeriod ? range.start : null,
+    periodEnd: hasPeriod ? range.end : null,
     pages,
-    countries: sortedKeyRows(current.filter((row) => row.Dim === "country")),
-    devices: sortedKeyRows(current.filter((row) => row.Dim === "device")),
+    countries: sortedKeyRows(rowsByDim.country),
+    devices: sortedKeyRows(rowsByDim.device),
   };
 }
 
@@ -896,4 +957,3 @@ async function collectExternal(env, range) {
   } catch {}
   return external;
 }
-

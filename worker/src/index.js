@@ -37,7 +37,7 @@ import {
   runBackfillChunks,
 } from "./routes/meta-ads.js";
 import { handleBrief } from "./routes/brief.js";
-import { handleGscAiIngest, handleGscAiSummary } from "./routes/gsc-ai.js";
+import { handleGscAiCollector, handleGscAiSummary } from "./routes/gsc-ai.js";
 import { handleSearchVolume } from "./routes/search-volume.js";
 import {
   handlePixelEvents,
@@ -252,8 +252,8 @@ async function handleApi(request, env, ctx, path) {
   } else if (path.startsWith("/api/auth")) {
     res = await handleAuth(request, env, ctx);
   } else if (path === "/api/gsc-ai" || path.startsWith("/api/gsc-ai/")) {
-    // 맥미니1 수집기의 서치콘솔 AI 수치 수신 (서버 간 · 시크릿 헤더는 gsc-ai.js 가 검증)
-    res = await handleGscAiIngest(request, env, ctx);
+    // 맥미니1 수집기의 서치콘솔 AI 마지막 저장일 조회·수신 (서버 간 · 시크릿 헤더는 gsc-ai.js 가 검증)
+    res = await handleGscAiCollector(request, env, ctx);
   } else if (path === "/api/analytics/gsc-ai") {
     // 서치콘솔 AI 요약 (관리자 인증) — /api/analytics 분기보다 먼저 받는다
     res = await handleGscAiSummary(request, env, ctx);
