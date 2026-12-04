@@ -40,6 +40,39 @@
     }
   }
 
+  // 구글 AI 답변 노출 — 서치콘솔 최근 집계일부터 거꾸로 센 30일 (?days=30)
+  async function renderGscAiTile() {
+    const value = $("dashGscAi");
+    const foot = $("dashGscAiFoot");
+    if (!value || !foot) return;
+    try {
+      const d = await adminUtil.apiCached("/api/analytics/gsc-ai?days=30", {
+        ttl: 600_000,
+      });
+      if (!d?.lastDataDate) {
+        foot.textContent = "수집 전";
+        return;
+      }
+      const n = (v) => Number(v) || 0;
+      const fmt = (v) => n(v).toLocaleString("ko-KR");
+      const imp = n(d.ai?.impressions);
+      const web = n(d.web?.impressions);
+      const prev = n(d.prev?.ai?.impressions);
+      const parts = [`클릭 ${fmt(d.ai?.clicks)}`];
+      if (web > 0) parts.push(`구글 노출의 ${Math.round((imp / web) * 100)}%`);
+      if (prev > 0) {
+        const p = Math.round(((imp - prev) / prev) * 100);
+        const cls = p > 0 ? "up" : p < 0 ? "down" : "";
+        parts.push(`전 30일 대비 <span class="${cls}">${p > 0 ? "+" : ""}${p}%</span>`);
+      }
+      value.textContent = fmt(imp);
+      foot.innerHTML = parts.join(" · ");
+    } catch (e) {
+      console.warn("[dashboard] gsc-ai load failed", e);
+      foot.textContent = "—";
+    }
+  }
+
   async function loadSubmissionSummary() {
     try {
       const d = await adminUtil.api('/api/admin/dashboard');
@@ -111,6 +144,7 @@
       return;
     }
     renderAnalyticsSummary();
+    renderGscAiTile();
     loadSubmissionSummary();
   }
 

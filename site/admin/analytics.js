@@ -2645,6 +2645,383 @@ function renderSubmissionStats(range) {
   }
 }
 
+// ========== 구글 검색 · AI 답변 ==========
+// 서치콘솔 AI 보고서(구글 AI 개요·AI 모드 합산)와 자체측정 AI 검색 유입을
+// /api/analytics/gsc-ai 한 번으로 받아 그린다. 서치콘솔은 2~3일 늦게
+// 집계되므로 기간 시작이 마지막 집계일보다 뒤면 값 대신 안내를 보여 준다.
+// applyRange("today") 가 아래에서 바로 실행되므로 applyRange 보다 앞에 둔다.
+const gscAiPanel = (() => {
+  const AI_ENGINES = [
+    ["chatgpt", "ChatGPT"],
+    ["perplexity", "Perplexity"],
+    ["gemini", "Gemini"],
+    ["copilot", "Copilot"],
+    ["claude", "Claude"],
+  ];
+  const DEVICE_LABELS = {
+    desktop: "데스크톱",
+    mobile: "모바일",
+    tablet: "태블릿",
+  };
+  const KOREA_KEYS = new Set([
+    "kor",
+    "kr",
+    "korea",
+    "south korea",
+    "대한민국",
+    "한국",
+  ]);
+  // sv-SE 형식 = "2026-12-04 10:02" → 앞 5자를 떼어 "12-04 10:02"
+  const KST_TIME = new Intl.DateTimeFormat("sv-SE", {
+    timeZone: "Asia/Seoul",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  });
+  const esc = (v) => adminUtil.escapeHtml(String(v ?? ""));
+  const num = (v) => Number(v) || 0;
+  const share = (part, whole) => (whole > 0 ? (part / whole) * 100 : null);
+  const pct = (v) => (v == null ? "—" : `${v.toFixed(1)}%`);
+  const md = (ymd) => String(ymd || "").slice(5);
+  const slashDate = (ymd) => {
+    const [, m, d] = String(ymd || "").split("-");
+    return m && d ? `${+m}/${+d}` : String(ymd || "");
+  };
+  let seq = 0;
+  let scrolled = false;
+
+  function collectedAt(value) {
+    if (!value) return "";
+    let raw = typeof value === "number" ? value : String(value).trim();
+    // 시간대 없는 D1 datetime 형식은 UTC 로 본다.
+    if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(raw)) {
+      raw = `${raw.replace(" ", "T")}Z`;
+    }
+    const d = new Date(raw);
+    return Number.isNaN(d.getTime()) ? "" : KST_TIME.format(d).slice(5);
+  }
+
+  function renderStatus(data) {
+    const el = document.getElementById("gscAiStatus");
+    if (!el) return;
+    const c = data?.collector || {};
+    const at = collectedAt(c.lastCollectedAt);
+    const stale = num(c.staleDays);
+    const bad = c.lastStatus === "failed" || stale >= 2;
+    // 실패 사유는 코드로 오므로 아는 것만 우리말로 붙인다.
+    const reason =
+      c.reason === "login_expired" ? " · 서치콘솔 로그인 만료" : "";
+    el.hidden = !bad && !data?.lastDataDate;
+    el.classList.toggle("is-bad", bad);
+    el.textContent = bad
+      ? `${stale >= 1 ? `수집 ${stale}일 멈춤` : "수집 실패"} · 마지막 ${at || "기록 없음"}${reason}`
+      : `서치콘솔 ${md(data?.lastDataDate)}까지 집계${at ? ` · ${at} 수집` : ""}`;
+  }
+
+  function kpi(label, badge, value, unit, sub) {
+    const cls = badge === "자체측정" ? "badge-self" : "badge-gsc";
+    return `<div class="gsc-kpi">
+      <div class="gsc-kpi-label">${label}<span class="badge-source ${cls}">${badge}</span></div>
+      <div class="gsc-kpi-value">${value}${value === "—" ? "" : `<small>${unit}</small>`}</div>
+      <div class="gsc-kpi-sub">${sub}</div>
+    </div>`;
+  }
+
+  function ctrCompare(aiCtr, webCtr) {
+    if (!(webCtr > 0)) return "일반 구글 검색 집계 없음";
+    const base = `일반 구글 검색 <b>${pct(webCtr * 100)}</b>`;
+    const r = aiCtr / webCtr;
+    if (r >= 0.4 && r <= 0.6) return `${base}의 절반`;
+    if (r > 0.95 && r < 1.05) return `${base}와 비슷`;
+    if (r >= 1.05) return `${base}의 ${r.toFixed(1)}배`;
+    return `${base}의 ${Math.round(r * 100)}% 수준`;
+  }
+
+  function weeksHtml(weekly) {
+    const max = Math.max(1, ...weekly.map((w) => num(w.aiImpressions)));
+    return weekly
+      .map((w, i) => {
+        const imp = num(w.aiImpressions);
+        const clicks = num(w.aiClicks);
+        const h = imp
+          ? Math.max(Math.round((imp / max) * 132), clicks ? 24 : 4)
+          : 0;
+        const s = share(imp, num(w.webImpressions));
+        return `<div class="gsc-week${i >= weekly.length - 2 ? " is-recent" : ""}" title="${esc(`${w.weekStart} 주 · AI 노출 ${fmtInt(imp)} · AI 클릭 ${fmtInt(clicks)}`)}">
+          <div class="gsc-week-plot"><div class="gsc-bar" style="height:${h}px"><span class="v">${fmtInt(imp)}</span>${clicks ? `<span class="c">${fmtInt(clicks)}</span>` : ""}</div></div>
+          <div class="gsc-week-axis">${esc(slashDate(w.weekStart))}<b>${s == null ? "—" : `${Math.round(s)}%`}</b></div>
+        </div>`;
+      })
+      .join("");
+  }
+
+  function weeklyCallout(weekly) {
+    const shares = weekly
+      .map((w) => ({
+        w,
+        s: share(num(w.aiImpressions), num(w.webImpressions)),
+      }))
+      .filter((x) => x.s != null);
+    if (shares.length < 2) return "";
+    const first = shares[0];
+    const last = shares[shares.length - 1];
+    const a = Math.round(first.s);
+    const b = Math.round(last.s);
+    // 해를 넘기는 기간이면 "25년 10/8" 처럼 연도를 붙인다.
+    const crossYear =
+      String(first.w.weekStart).slice(0, 4) !==
+      String(last.w.weekStart).slice(0, 4);
+    const label = (ymd) =>
+      crossYear
+        ? `${String(ymd).slice(2, 4)}년 ${slashDate(ymd)}`
+        : slashDate(ymd);
+    const from = label(first.w.weekStart);
+    const to = label(last.w.weekStart);
+    let text =
+      a === b
+        ? `AI 비중이 ${from} 주와 ${to} 주 모두 ${a}%입니다.`
+        : `AI 비중이 ${from} 주 ${a}%에서 ${to} 주 ${b}%로 ${b > a ? "올랐습니다" : "내렸습니다"}.`;
+    const imps = weekly.map((w) => num(w.aiImpressions));
+    const top = Math.max(...imps);
+    const topIdx = imps.lastIndexOf(top);
+    if (top > 0 && weekly.length > 2 && topIdx >= weekly.length - 2) {
+      text += ` ${label(weekly[topIdx].weekStart)} 주 AI 노출 ${fmtInt(top)}회가 이 기간 중 가장 많습니다.`;
+    }
+    return `<p class="gsc-callout">${esc(text)}</p>`;
+  }
+
+  function devices(list) {
+    const map = new Map();
+    for (const r of list || []) {
+      const key = String(r.key || "").trim();
+      const label = DEVICE_LABELS[key.toLowerCase()] || key || "기타";
+      const cur = map.get(label) || { label, clicks: 0, impressions: 0 };
+      cur.clicks += num(r.clicks);
+      cur.impressions += num(r.impressions);
+      map.set(label, cur);
+    }
+    return [...map.values()].sort((a, b) => b.impressions - a.impressions);
+  }
+
+  function countries(list) {
+    const kr = { label: "한국", clicks: 0, impressions: 0 };
+    const abroad = { label: "해외", clicks: 0, impressions: 0 };
+    for (const r of list || []) {
+      const key = String(r.key || "")
+        .trim()
+        .toLowerCase();
+      const target = KOREA_KEYS.has(key) ? kr : abroad;
+      target.clicks += num(r.clicks);
+      target.impressions += num(r.impressions);
+    }
+    return [kr, abroad];
+  }
+
+  function splitRows(rows) {
+    const total = rows.reduce((sum, r) => sum + r.impressions, 0);
+    if (!total) return '<p class="gsc-none">집계 없음</p>';
+    return `<div class="gsc-split">${rows
+      .map(
+        (r) => `<div class="gsc-split-row">
+          <span>${esc(r.label)}</span>
+          <div class="gsc-track"><i style="width:${Math.round((r.impressions / total) * 100)}%"></i></div>
+          <span class="r"><b>${fmtInt(r.impressions)}</b> · 클릭 ${fmtInt(r.clicks)}</span>
+        </div>`,
+      )
+      .join("")}</div>`;
+  }
+
+  function deviceCallout(rows) {
+    const parts = rows
+      .filter((r) => r.impressions > 0)
+      .map((r) => `${r.label} ${pct(share(r.clicks, r.impressions))}`);
+    return parts.length > 1
+      ? `<p class="gsc-callout">${esc(`클릭률은 ${parts.join(" · ")}입니다.`)}</p>`
+      : "";
+  }
+
+  function pageRow(p, more) {
+    const imp = num(p.impressions);
+    const web = num(p.webImpressions);
+    const s = share(imp, web);
+    const bar =
+      s == null
+        ? "—"
+        : `<span class="gsc-share"><i style="width:${Math.min(60, Math.max(2, Math.round(s * 3)))}px"></i>${pct(s)}</span>`;
+    return `<tr${more ? ' class="gsc-row-more"' : ""}>
+      <td><span class="t">${esc(p.title || p.path || "—")}</span>${p.title && p.path ? `<span class="u" title="${esc(p.path)}">${esc(p.path)}</span>` : ""}</td>
+      <td class="n" data-label="AI 노출">${fmtInt(imp)}</td>
+      <td class="n" data-label="AI 클릭">${fmtInt(num(p.clicks))}</td>
+      <td class="n" data-label="구글 검색 노출">${web ? fmtInt(web) : "—"}</td>
+      <td class="n" data-label="AI 비중">${bar}</td>
+    </tr>`;
+  }
+
+  function periodLabel(b) {
+    if (!b?.periodStart || !b?.periodEnd) return "";
+    const days =
+      Math.round(
+        (Date.parse(b.periodEnd) - Date.parse(b.periodStart)) / 86400000,
+      ) + 1;
+    const span = `${md(b.periodStart)} ~ ${md(b.periodEnd)}`;
+    return days >= 85 && days <= 95
+      ? `최근 3개월 기준 · ${span}`
+      : `${span} 기준`;
+  }
+
+  function render(data, range) {
+    const body = document.getElementById("gscAiBody");
+    if (!body) return;
+    renderStatus(data);
+    if (!data?.lastDataDate) {
+      body.innerHTML =
+        '<p class="gsc-empty">아직 수집된 서치콘솔 AI 데이터가 없습니다</p>';
+      return;
+    }
+    const pending = dayKey(range.start) > data.lastDataDate;
+    const ai = data.ai || {};
+    const web = data.web || {};
+    const aiImp = num(ai.impressions);
+    const aiClicks = num(ai.clicks);
+    const webImp = num(web.impressions);
+    const webClicks = num(web.clicks);
+    const aiCtr = ai.ctr != null ? num(ai.ctr) : aiImp ? aiClicks / aiImp : 0;
+    const webCtr =
+      web.ctr != null ? num(web.ctr) : webImp ? webClicks / webImp : 0;
+    const ext = data.external || {};
+    const engines = AI_ENGINES.map(([key, label]) => ({
+      label,
+      n: num(ext.sessions?.[key]),
+    }));
+    const extTotal =
+      ext.total != null ? num(ext.total) : engines.reduce((s, e) => s + e.n, 0);
+    const extTop = engines
+      .filter((e) => e.n)
+      .sort((a, z) => z.n - a.n)
+      .slice(0, 2)
+      .map((e) => `${e.label} ${fmtInt(e.n)}`);
+    // 전체 기간(start=2020-01-01)은 수집 시작 전의 0인 주가 앞에 붙어 오므로 잘라 낸다.
+    const weeklyRaw = Array.isArray(data.weekly) ? data.weekly : [];
+    const firstData = weeklyRaw.findIndex(
+      (w) =>
+        num(w.aiImpressions) ||
+        num(w.aiClicks) ||
+        num(w.webImpressions) ||
+        num(w.webClicks),
+    );
+    const weekly = firstData < 0 ? [] : weeklyRaw.slice(firstData);
+    const b = data.breakdown || {};
+    const period = periodLabel(b);
+    const deviceRows = devices(b.devices);
+    const pages = [...(b.pages || [])].sort(
+      (a, z) =>
+        num(z.impressions) - num(a.impressions) ||
+        num(z.clicks) - num(a.clicks),
+    );
+    const more = pages.length - 8;
+    const dash = (v) => (pending ? "—" : v);
+
+    body.innerHTML = `
+      ${pending ? `<p class="gsc-notice">서치콘솔은 2~3일 늦게 집계돼 이 기간 값이 아직 없습니다 · 최근 집계일 ${esc(data.lastDataDate)}</p>` : ""}
+      <div class="gsc-kpis">
+        ${kpi("AI 답변 노출", "서치콘솔", dash(fmtInt(aiImp)), "회", pending ? "서치콘솔 집계 전" : `구글 검색 노출 ${fmtInt(webImp)}회 중 <b>${pct(share(aiImp, webImp))}</b>`)}
+        ${kpi("AI 답변 클릭", "서치콘솔", dash(fmtInt(aiClicks)), "회", pending ? "서치콘솔 집계 전" : `구글 검색 클릭 ${fmtInt(webClicks)}회 중 <b>${pct(share(aiClicks, webClicks))}</b>`)}
+        ${kpi("AI 답변 클릭률", "서치콘솔", dash((aiCtr * 100).toFixed(1)), "%", pending ? "서치콘솔 집계 전" : ctrCompare(aiCtr, webCtr))}
+        ${kpi("구글 밖 AI 유입", "자체측정", fmtInt(extTotal), "방문", [...extTop, `상담 접수 <b>${fmtInt(num(ext.leads))}건</b>`].join(" · "))}
+      </div>
+      <div class="gsc-duo">
+        <div class="gsc-box">
+          <div class="gsc-box-title">AI 답변 노출 주별 추이<span>막대 = AI 노출 · 아래 % = 구글 검색 노출 중 AI 비중</span></div>
+          ${
+            pending || !weekly.length
+              ? '<p class="gsc-none">이 기간 주별 값이 아직 없습니다</p>'
+              : `<div class="gsc-weeks">${weeksHtml(weekly)}</div>
+                <div class="gsc-legend"><span><i></i>주별 AI 노출</span><span><i class="dot"></i>동그라미 = 그 주 AI 클릭</span></div>
+                ${weeklyCallout(weekly)}`
+          }
+        </div>
+        <div class="gsc-box">
+          <div class="gsc-box-title">기기별<span>AI 노출 · 클릭${b.periodStart ? ` · ${esc(md(b.periodStart))} ~ ${esc(md(b.periodEnd))}` : ""}</span></div>
+          ${splitRows(deviceRows)}
+          ${deviceCallout(deviceRows)}
+          <div class="gsc-mini-title">국가</div>
+          ${splitRows(countries(b.countries))}
+          <div class="gsc-mini-title">구글 밖 AI 답변 유입 · 자체측정</div>
+          <div class="gsc-ext">${engines.map((e) => `<span${e.n ? "" : ' class="is-zero"'}>${e.label} ${fmtInt(e.n)}</span>`).join("")}</div>
+        </div>
+      </div>
+      <div class="gsc-box gsc-pages">
+        <div class="gsc-box-title">AI 답변에 인용된 페이지<span>${esc(period ? `${period} · ` : "")}같은 글의 주소 변형은 하나로 합침</span></div>
+        <div class="gsc-table-wrap">
+          <table class="gsc-table">
+            <thead><tr><th>페이지</th><th class="n">AI 노출</th><th class="n">AI 클릭</th><th class="n">구글 검색 노출</th><th class="n">AI 비중</th></tr></thead>
+            <tbody>${pages.length ? pages.map((p, i) => pageRow(p, i >= 8)).join("") : '<tr><td colspan="5" class="empty-state">인용된 페이지가 아직 없습니다</td></tr>'}</tbody>
+          </table>
+        </div>
+        <div class="gsc-foot">
+          ${more > 0 ? `<details class="gsc-more"><summary><span class="when-closed">외 ${fmtInt(more)}개 페이지 · 전체 보기</span><span class="when-open">접기</span></summary></details>` : "<span></span>"}
+          <span>서치콘솔은 AI 보고서에 검색어와 순위를 주지 않고, AI 개요와 AI 모드를 합쳐서 줍니다.</span>
+        </div>
+      </div>`;
+    const weeks = body.querySelector(".gsc-weeks");
+    if (weeks) weeks.scrollLeft = weeks.scrollWidth;
+  }
+
+  async function load(range) {
+    const id = ++seq;
+    // 7일·30일은 서치콘솔 마지막 집계일부터 거꾸로 센다. 달력 기준이면 집계가 늦는
+    // 2~3일이 빠져 대시보드 타일(?days=30)과 값이 달라진다.
+    const qs =
+      range.key === "7" || range.key === "30"
+        ? `days=${range.key}`
+        : `start=${dayKey(range.start)}&end=${dayKey(range.end)}`;
+    try {
+      await adminUtil.ensureAuth();
+      // 서치콘솔 값은 하루 한 번 바뀌므로 10분 캐시로 기간 버튼 왕복을 줄인다.
+      const data = await adminUtil.apiCached(`/api/analytics/gsc-ai?${qs}`, {
+        ttl: 600_000,
+      });
+      if (!data || data.ok === false) throw new Error("gsc-ai: empty response");
+      if (id === seq) render(data, range);
+    } catch (e) {
+      console.error("gsc-ai load failed:", e);
+      if (id !== seq) return;
+      const status = document.getElementById("gscAiStatus");
+      const body = document.getElementById("gscAiBody");
+      if (status) status.hidden = true;
+      if (body)
+        body.innerHTML =
+          '<p class="gsc-empty">구글 검색 · AI 답변 값을 불러오지 못했습니다</p>';
+    }
+    // 대시보드 타일(#gscAi)로 들어왔으면 첫 렌더 뒤 패널로 맞춘다. 위쪽 패널이 늦게
+    // 그려지면 패널이 상단바 뒤로 밀리므로, 4초 동안은 높이가 바뀔 때마다 다시 맞추고
+    // 사용자가 직접 스크롤하면 바로 멈춘다.
+    if (id === seq && !scrolled && location.hash === "#gscAi") {
+      scrolled = true;
+      const panel = document.getElementById("gscAi");
+      const align = () => panel?.scrollIntoView({ behavior: "instant" });
+      const ro = new ResizeObserver(align);
+      const stop = () => {
+        ro.disconnect();
+        ["wheel", "touchstart", "keydown"].forEach((t) =>
+          removeEventListener(t, stop),
+        );
+      };
+      ["wheel", "touchstart", "keydown"].forEach((t) =>
+        addEventListener(t, stop, { passive: true }),
+      );
+      align();
+      ro.observe(document.body);
+      setTimeout(stop, 4000);
+    }
+  }
+
+  return { load };
+})();
+
 // ========== 기간 적용 ==========
 function applyRange(key) {
   currentRangeKey = key;
@@ -2670,6 +3047,7 @@ function applyRange(key) {
   loadVisitorLocations(range);
   loadFunnel(range);
   loadSearchKeywords();
+  gscAiPanel.load(range);
   loadExitGuard(range);
   renderSubmissionStats(range);
 }
@@ -2827,7 +3205,8 @@ window.addEventListener("resize", () => {
   }, 200);
 });
 
-applyRange("today");
+// 대시보드의 최근 30일 타일(#gscAi)로 들어오면 같은 기간으로 연다.
+applyRange(location.hash === "#gscAi" ? "30" : "today");
 loadSubmissionRecords();
 
 // ─── 클릭 트리거 ⓘ 툴팁 ─────────────────────────────

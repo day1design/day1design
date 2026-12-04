@@ -38,6 +38,7 @@
     <link rel="stylesheet" href="https://day1design.co.kr/css/reset.css" />
     <link rel="stylesheet" href="admin.css?v=20261204-viral" />
     <link rel="stylesheet" href="analytics-viral.css?v=20261204-viral" />
+    <link rel="stylesheet" href="gsc-ai.css?v=20261204" />
     <script>
       window.ADMIN_PAGE = { title: "유입통계", nav: "analytics" };
     </script>
@@ -612,6 +613,26 @@
           </div>
         </section>
 
+        <!-- 구글 검색 · AI 답변 — 서치콘솔 AI 보고서(구글 AI 개요·AI 모드 합산)와
+             자체측정 AI 검색 유입. 내용은 analytics.js 가
+             /api/analytics/gsc-ai 응답으로 채운다. 대시보드 타일이 #gscAi 로 연결. -->
+        <section class="analytics-row gsc-ai-section" data-order="6" id="gscAi">
+          <div class="panel">
+            <div class="panel-head gsc-head">
+              <h3>
+                구글 검색 · AI 답변
+                <span class="badge-source badge-gsc">서치콘솔</span>
+                <span class="badge-source badge-self">자체측정</span>
+                <span class="badge-source badge-beta">구글 베타</span>
+              </h3>
+              <span class="gsc-status" id="gscAiStatus" hidden></span>
+            </div>
+            <div id="gscAiBody">
+              <p class="gsc-empty">불러오는 중...</p>
+            </div>
+          </div>
+        </section>
+
         <!-- 이탈 방지 팝업 — 나가려던 방문자를 얼마나 붙잡았는지.
              수집은 exit-guard.js → /api/exit-guard/track, 집계는 /stats.
              수집 시작 전(데이터 0건)이면 analytics.js 가 섹션을 숨긴다. -->
@@ -875,7 +896,7 @@
     ></script>
     <script defer src="config.js?v=20260514-heatmap"></script>
     <script defer src="admin.js?v=20261204-cst"></script>
-    <script defer src="analytics.js?v=20261204-viral"></script>
+    <script defer src="analytics.js?v=20261204-gsc-ai"></script>
     <script defer src="analytics-viral.js?v=20261204-viral"></script>
   </body>
 </html>

@@ -37,6 +37,7 @@
     <link rel="stylesheet" href="https://day1design.co.kr/css/fonts.css" />
     <link rel="stylesheet" href="https://day1design.co.kr/css/reset.css" />
     <link rel="stylesheet" href="admin.css?v=20260903-branch" />
+    <link rel="stylesheet" href="gsc-ai.css?v=20261204" />
     <script>
       window.ADMIN_PAGE = { title: "대시보드", nav: "home" };
     </script>
@@ -56,7 +57,7 @@
             <h3>유입 요약 <span class="dash-block-sub">· 최근 30일</span></h3>
             <a href="analytics" class="dash-block-link">자세히 보기 →</a>
           </div>
-          <div class="dash-kpi-grid">
+          <div class="dash-kpi-grid gsc-dash-grid">
             <div class="dash-kpi">
               <div class="dash-kpi-label">방문자</div>
               <div class="dash-kpi-value" id="dashVisitors">—</div>
@@ -73,6 +74,11 @@
               <div class="dash-kpi-label">이탈률</div>
               <div class="dash-kpi-value" id="dashBounce">—</div>
             </div>
+            <a class="dash-kpi gsc-dash-kpi" href="analytics#gscAi">
+              <div class="dash-kpi-label">구글 AI 답변 노출</div>
+              <div class="dash-kpi-value" id="dashGscAi">—</div>
+              <div class="dash-kpi-foot" id="dashGscAiFoot">—</div>
+            </a>
           </div>
         </section>
 
@@ -171,6 +177,6 @@
     <div class="toast" id="toast"></div>
     <script defer src="config.js?v=20260422b"></script>
     <script defer src="admin.js?v=20261204-cst"></script>
-    <script defer src="dashboard.js?v=20260520-ga4"></script>
+    <script defer src="dashboard.js?v=20261204-gsc-ai"></script>
   </body>
 </html>
