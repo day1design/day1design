@@ -2860,18 +2860,6 @@ const gscAiPanel = (() => {
     </tr>`;
   }
 
-  function periodLabel(b) {
-    if (!b?.periodStart || !b?.periodEnd) return "";
-    const days =
-      Math.round(
-        (Date.parse(b.periodEnd) - Date.parse(b.periodStart)) / 86400000,
-      ) + 1;
-    const span = `${md(b.periodStart)} ~ ${md(b.periodEnd)}`;
-    return days >= 85 && days <= 95
-      ? `최근 3개월 기준 · ${span}`
-      : `${span} 기준`;
-  }
-
   function render(data, range) {
     const body = document.getElementById("gscAiBody");
     if (!body) return;
@@ -2914,7 +2902,6 @@ const gscAiPanel = (() => {
     );
     const weekly = firstData < 0 ? [] : weeklyRaw.slice(firstData);
     const b = data.breakdown || {};
-    const period = periodLabel(b);
     const deviceRows = devices(b.devices);
     const pages = [...(b.pages || [])].sort(
       (a, z) =>
@@ -2944,7 +2931,7 @@ const gscAiPanel = (() => {
           }
         </div>
         <div class="gsc-box">
-          <div class="gsc-box-title">기기별<span>AI 노출 · 클릭${b.periodStart ? ` · ${esc(md(b.periodStart))} ~ ${esc(md(b.periodEnd))}` : ""}</span></div>
+          <div class="gsc-box-title">기기별<span>AI 노출 · 클릭</span></div>
           ${splitRows(deviceRows)}
           ${deviceCallout(deviceRows)}
           <div class="gsc-mini-title">국가</div>
@@ -2954,7 +2941,7 @@ const gscAiPanel = (() => {
         </div>
       </div>
       <div class="gsc-box gsc-pages">
-        <div class="gsc-box-title">AI 답변에 인용된 페이지<span>${esc(period ? `${period} · ` : "")}같은 글의 주소 변형은 하나로 합침</span></div>
+        <div class="gsc-box-title">AI 답변에 인용된 페이지<span>선택 기간 기준 · 같은 글의 주소 변형은 하나로 합침</span></div>
         <div class="gsc-table-wrap">
           <table class="gsc-table">
             <thead><tr><th>페이지</th><th class="n">AI 노출</th><th class="n">AI 클릭</th><th class="n">구글 검색 노출</th><th class="n">AI 비중</th></tr></thead>
