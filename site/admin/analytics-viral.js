@@ -88,6 +88,7 @@
             (c) => `<tr>
               <td><span class="viral-ch">${esc(c.name)}</span></td>
               <td class="viral-link">${esc(c.link)}</td>
+              <td class="num">${num.format(c.clicks || 0)}</td>
               <td class="num"><b>${num.format(c.visitors)}</b></td>
               <td class="num">${num.format(c.pageviews)}</td>
               <td class="num">${num.format(c.leads)}</td>
@@ -96,7 +97,7 @@
             </tr>`,
           )
           .join("")
-      : `<tr><td colspan="7" class="viral-empty">데이터를 불러오지 못했습니다</td></tr>`;
+      : `<tr><td colspan="8" class="viral-empty">데이터를 불러오지 못했습니다</td></tr>`;
   }
 
   // 들어온 곳: 블로그는 리퍼러 경로에 글 번호가 있으면 글 안에서 누른 것이다.

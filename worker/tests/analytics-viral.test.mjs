@@ -76,7 +76,7 @@ function schema(tables) {
   }
   return db;
 }
-const TABLES = ["AnalyticsPageViews", "AnalyticsSessionDays", "HeatmapEvents", "Estimates"];
+const TABLES = ["AnalyticsPageViews", "AnalyticsSessionDays", "HeatmapEvents", "Estimates", "MarketingSlugs", "MarketingSlugDaily"];
 const plan = (db, sql, args = []) =>
   db
     .prepare(`EXPLAIN QUERY PLAN ${sql}`)
@@ -156,6 +156,18 @@ function fixture() {
   est.run("e1", "김민지", "sB", kst("2026-12-09T21:05:00"), "접수대기", "homepage", "viral_insta");
   est.run("e2", "오류건", "sA", kst("2026-12-08T10:21:00"), "오류", "viral_blog", "viral_blog");
   est.run("e3", "다른고객", "sY", kst("2026-12-09T09:10:00"), "접수대기", "google", "google");
+  // 단축 주소 클릭: 인스타 11-30·12-08·12-09·오늘, 블로그 12-09, 다른 출처(스레드) 12-09
+  const slug = db.prepare("INSERT INTO MarketingSlugs (Slug, UtmSource) VALUES (?, ?)");
+  slug.run("vr-ig-mag", "viral-insta");
+  slug.run("vr-bl-mag", "viral-blog");
+  slug.run("vr-th-mag", "viral-thread");
+  const click = db.prepare("INSERT INTO MarketingSlugDaily (Date, Slug, Clicks) VALUES (?, ?, ?)");
+  click.run("2026-11-30", "vr-ig-mag", 4);
+  click.run("2026-12-08", "vr-ig-mag", 2);
+  click.run("2026-12-09", "vr-ig-mag", 3);
+  click.run("2026-12-10", "vr-ig-mag", 5);
+  click.run("2026-12-09", "vr-bl-mag", 1);
+  click.run("2026-12-09", "vr-th-mag", 7);
   return db;
 }
 
@@ -187,6 +199,13 @@ test("[가드] 바이럴 카드 조회는 전부 색인 범위로 읽고 정렬�
     assert.match(list, /idx_analytics_pageviews_viral/);
     assert.doesNotMatch(list, /TEMP B-TREE|SCAN AnalyticsPageViews/);
   }
+  const clicks = plan(
+    db,
+    "SELECT s.UtmSource AS UtmSource, SUM(d.Clicks) AS Clicks FROM MarketingSlugDaily d JOIN MarketingSlugs s ON s.Slug = d.Slug WHERE d.Date >= ? AND d.Date <= ? AND s.UtmSource IN (?, ?, ?) GROUP BY s.UtmSource LIMIT 20",
+    ["2026-11-21", "2026-12-09", "viral-blog", "viral-insta", "viral-clip"],
+  );
+  assert.match(clicks, /SEARCH d USING INDEX/);
+  assert.doesNotMatch(clicks, /SCAN d/);
   const visit = plan(
     db,
     "SELECT id, CreatedAt, Page, UtmSource FROM AnalyticsPageViews WHERE SessionId = ? AND CreatedAt >= ? AND CreatedAt < ? ORDER BY CreatedAt, id LIMIT 200",
@@ -234,6 +253,13 @@ test("요약은 어제(KST)까지, 채널별 방문자·페이지뷰·접수·�
   assert.deepEqual([by.insta.visitors, by.insta.pageviews, by.insta.leads], [1, 2, 1], "첫 유입이 바이럴이면 접수로 센다");
   assert.equal(by.insta.conversionRate, 1);
   assert.deepEqual([by.clip.visitors, by.clip.leads], [0, 0], "오늘 방문은 요약에 넣지 않는다");
+  assert.deepEqual(
+    [by.blog.clicks, by.insta.clicks, by.clip.clicks],
+    [1, 5, 0],
+    "링크 클릭은 기간 안(어제까지) 단축 주소 클릭만, 다른 출처 단축 주소는 넣지 않는다",
+  );
+  const all = await computeViralSummary({ DB }, "all", viralWindow("all", NOW));
+  assert.equal(all.channels.find((c) => c.ch === "insta").clicks, 9, "전체 = 11-21부터 어제까지");
   assert.equal(body.dailyDays.length, 30);
   assert.equal(body.dailyDays.at(-1), "2026-12-09");
   assert.equal(by.blog.daily.at(-2), 1);

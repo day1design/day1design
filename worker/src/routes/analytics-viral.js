@@ -14,7 +14,7 @@ import { edgeCacheGet, edgeCachePut } from "../lib/edge-cache.js";
 import { kstKeysFromIso } from "../lib/analytics-rollups.js";
 import { VIRAL_CARD_CHANNELS, VIRAL_SINCE_DAY } from "../lib/viral-sources.js";
 
-const VIRAL_CACHE_VERSION = "v1";
+const VIRAL_CACHE_VERSION = "v2";
 export const VIRAL_PERIODS = new Set(["1", "7", "30", "all"]);
 // 부분 색인의 WHERE 와 글자까지 같아야 SQLite 가 그 색인을 쓴다(migrations/0108_viral_pageviews_index.sql).
 export const VIRAL_UTM_SQL =
@@ -154,6 +154,23 @@ export async function computeViralSummary(env, period, win) {
     d = dayKeyAt(Date.parse(`${d}T00:00:00+09:00`) + DAY_MS);
   }
 
+  // 링크 클릭 = 단축 주소(/r/…)를 거쳐 간 횟수(2026-12-04 사용자 지시: 단축 주소 클릭도 집계).
+  // 페이지가 열리기 전에 나간 클릭도 들어가서 방문자보다 클 수 있다. 채널은 단축 주소의 utm_source 로 가른다.
+  const clickRows = await env.DB.prepare(
+    `SELECT s.UtmSource AS UtmSource, SUM(d.Clicks) AS Clicks
+       FROM MarketingSlugDaily d
+       JOIN MarketingSlugs s ON s.Slug = d.Slug
+      WHERE d.Date >= ? AND d.Date <= ?
+        AND s.UtmSource IN (${VIRAL_CARD_CHANNELS.map(() => "?").join(", ")})
+      GROUP BY s.UtmSource
+      LIMIT 20`,
+  )
+    .bind(win.statsFrom, win.statsTo, ...VIRAL_CARD_CHANNELS.map((c) => c.utm))
+    .all();
+  const clicks = new Map(
+    (clickRows?.results || []).map((r) => [r.UtmSource, Number(r.Clicks) || 0]),
+  );
+
   const channels = VIRAL_CARD_CHANNELS.map((c) => {
     const s = stat.get(c.utm);
     const visitors = s.sessions.size;
@@ -165,6 +182,7 @@ export async function computeViralSummary(env, period, win) {
       key: c.key,
       name: c.name,
       link: c.link,
+      clicks: clicks.get(c.utm) || 0,
       visitors,
       pageviews,
       leads: leadCount,
