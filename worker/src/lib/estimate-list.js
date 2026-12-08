@@ -23,7 +23,8 @@ import {
 const TENANT = "day1design";
 // 응답·재료의 모양이 바뀌면 올린다(캐시 키·ETag·R2 재료에 들어가 옛 것을 쓰지 않게 한다)
 // 2: 버전 출처를 DomainRevisions 로 바꿨다(옛 CrmDataRevisions 번호로 만든 캐시와 섞이지 않게).
-const FORMAT = 2;
+// 3: slim 행에 FirstSource·MetaForm 을 더했다(옛 ETag 로 304 를 받아 예전 행을 계속 쓰지 않게).
+const FORMAT = 3;
 export const ESTIMATE_INDEX_TTL = 1800; // 버전 키라 오래 둬도 옛 값을 내지 않는다
 export const ESTIMATE_INDEX_MAX = 5000;
 export const EXPORT_MAX = 5000;
