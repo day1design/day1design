@@ -1,0 +1,240 @@
+/* 상담신청 목록 — 한 건 = 한 줄 (2026-10-17 회의 피드백 10번)
+   카드(약 300px) 대신 36~40px 한 줄로 줄여 한 화면에 15건 안팎을 본다.
+   줄을 누르면 예전 카드처럼 접수 상세가 열린다 (접수 상세 화면은 그대로).
+   색 · 배지는 admin.css 의 것을 그대로 쓴다. */
+
+.est-list {
+  --est-row-cols: minmax(0, 1.3fr) minmax(96px, 190px) minmax(0, 2fr) 84px
+    minmax(0, 1.3fr);
+  --est-row-detail-w: 56px;
+  gap: 10px;
+}
+.est-date-group {
+  gap: 4px;
+}
+.est-date-head {
+  padding: 0 4px;
+}
+
+/* 열 머리 — 목록 맨 위 한 번 */
+.est-rows-head {
+  display: flex;
+  padding-right: var(--est-row-detail-w);
+  border-radius: var(--radius-sm);
+  background: #f3f1ec;
+}
+.est-rows-cols {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: var(--est-row-cols);
+  gap: 12px;
+  padding: 6px 10px 6px 12px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--c-text-sub);
+}
+.est-rows-cols > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 하루 묶음 — 줄들을 한 판에 담는다 */
+.est-date-rows {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
+.est-row + .est-row {
+  border-top: 1px solid var(--c-border-soft);
+}
+
+/* 한 줄 = 줄 버튼 + '상세' 버튼 (둘 다 접수 상세를 연다) */
+.est-row-line {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  transition: background 140ms;
+}
+.est-row-line:hover {
+  background: #fafbfc;
+}
+.est-row.has-booking > .est-row-line {
+  box-shadow: inset 3px 0 0 rgba(90, 84, 72, 0.35);
+}
+.est-row.is-selected > .est-row-line {
+  background: var(--c-brand-soft);
+  box-shadow: inset 3px 0 0 var(--c-brand);
+}
+
+.est-row-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 38px;
+  display: grid;
+  grid-template-columns: var(--est-row-cols);
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 7px 10px 7px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--c-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.est-row-toggle:focus-visible,
+.est-row-detail:focus-visible {
+  outline: 2px solid var(--c-brand);
+  outline-offset: -2px;
+}
+.est-row-toggle > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 고객: 이름 + 연락처 */
+.est-row-who {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.est-row-who strong,
+.est-row-who small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.est-row-who strong {
+  flex: 0 1 auto;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+/* 이름이 먼저 보이고 연락처가 먼저 줄어든다 */
+.est-row-who small {
+  flex: 1 1 0;
+  font-size: 12px;
+  color: var(--c-text-sub);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 상태 배지 + 예약 날짜 */
+.est-row-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.est-row-status .badge {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.est-row-booking {
+  flex: none;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--c-brand-hover);
+  font-variant-numeric: tabular-nums;
+}
+.est-row-booking.is-cancelled {
+  color: var(--c-text-muted);
+  font-weight: 600;
+  text-decoration: line-through;
+}
+
+.est-row-plan {
+  font-size: 12.5px;
+  color: var(--c-text);
+}
+.est-row-src .src-badge,
+.est-row-src .session-pill {
+  vertical-align: middle;
+}
+.est-row-src .session-pill {
+  margin-left: 0;
+}
+
+.est-row-detail {
+  flex: 0 0 var(--est-row-detail-w);
+  width: var(--est-row-detail-w);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid var(--c-border-soft);
+  background: transparent;
+  color: var(--c-brand);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.est-row-detail:hover {
+  background: var(--c-brand-soft);
+}
+
+/* 좁은 화면(CRM 안 데스크톱 포함) — 연락처 · 예약 시각은 접수 상세에서 본다 */
+@media (max-width: 900px) {
+  .est-list {
+    --est-row-cols: minmax(0, 0.9fr) minmax(80px, 150px) minmax(0, 2fr) 72px
+      minmax(0, 0.9fr);
+  }
+  .est-row-toggle,
+  .est-rows-cols {
+    gap: 10px;
+  }
+  .est-row-who small,
+  .est-row-booking-time {
+    display: none;
+  }
+}
+
+/* 휴대폰 — 두 줄까지: 이름 · 상태 · 지점 / 공간 · 일정 · 예산 */
+@media (max-width: 640px) {
+  .est-list {
+    --est-row-detail-w: 52px;
+  }
+  .est-rows-head {
+    display: none;
+  }
+  .est-row-toggle {
+    min-height: 44px;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "who status branch"
+      "plan plan plan";
+    gap: 3px 8px;
+    padding: 6px 8px 6px 10px;
+  }
+  .est-row-who {
+    grid-area: who;
+  }
+  .est-row-status {
+    grid-area: status;
+    max-width: 120px;
+  }
+  .est-row-branch {
+    grid-area: branch;
+  }
+  .est-row-plan {
+    grid-area: plan;
+    font-size: 12px;
+    color: var(--c-text-sub);
+  }
+  .est-row-who small,
+  .est-row-booking,
+  .est-row-src {
+    display: none;
+  }
+  .est-row-detail {
+    min-height: 44px;
+  }
+}

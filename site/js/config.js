@@ -65,6 +65,10 @@ window.DAY1_GA4_ID = "G-F6TGWLBL7T";
 // 데이터세트 "day1design-web-260602" (day1design_marketing 포트폴리오, 광고계정 986916453663066).
 window.DAY1_META_PIXEL_ID = "977283848476177";
 
+// 네이버 광고 전환 추적 공통키(na_account_id, 예: s_xxxxxxxx). GFA 전환 추적 신청 뒤 설치 안내 메일로 받는다.
+// 비어 있으면 common.js 가 wcslog 를 받지 않는다.
+window.DAY1_NAVER_WA = "s_3dff8ad844e9"; // 사이트 201941 「데이원디자인 홈페이지」, 2026-11-30 설치 안내로 받음
+
 // 유입 앱 판정 — tracker.js(방문)·common.js(GA4)·estimates.js(접수)가 함께 쓴다.
 // 이 파일이 셋보다 먼저 로드되므로 판정을 한 곳에 두고 값만 나눠 쓴다.
 //

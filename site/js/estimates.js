@@ -1,8 +1,8 @@
 // ============================================================
-// 견적문의 — 간소화 단일 페이지 폼 (2026-05-29 신규버전)
-//  · 위저드 폐지 → 한 페이지
-//  · 평형대 / 방문상담지점: PC 드롭다운, 모바일 바텀시트
-//  · 필수: 이름·연락처·현장주소·평형대·가용예산·희망일정·지점 + 개인정보 동의
+// 견적문의 — 랜딩(/lp/all) 구성 (2026-11-26, 이전 판은 2026-05-29 간소화 폼)
+//  · 첫 화면 완공 현장 사진 넘김 → 강점 3줄 → 신청서
+//  · 평형·가용 예산·희망 공사 시기·방문 지점: 답을 펼쳐 둔 버튼
+//  · 필수: 이름·연락처·이메일·현장주소·평형·가용예산·희망시기·지점 + 개인정보 동의
 //  · 제출은 fire-and-forget (Worker + R2 + D1 + 텔레그램/메일/SMS)
 // ============================================================
 (function () {
@@ -15,10 +15,7 @@
   // 이탈 팝업에서 넘어온 접수를 잇는 키. 팝업이 없었으면 빈 문자열로 남는다.
   let carriedLeadKey = "";
 
-  const SELECT_OPTIONS = {
-    space_size: ["20~30평", "30~40평", "40~50평", "50평 이상"],
-    branch: ["강남점", "판교점", "지점 무관"],
-  };
+  // 버튼으로 고른 값(space_size·budget·schedule·branch)
   const selections = {};
   let formStarted = false;
 
@@ -53,95 +50,40 @@
     });
   }
 
-  // ---------- Custom Select (PC dropdown / mobile bottom sheet) ----------
-  function isMobile() {
-    return window.matchMedia("(max-width: 600px)").matches;
-  }
-  function setSelectValue(name, value) {
-    selections[name] = value;
-    document
-      .querySelectorAll(`.select-btn[data-select="${name}"]`)
-      .forEach((b) => {
-        b.textContent = value;
-        b.classList.add("has-value");
-      });
-    clearInvalid(name);
-  }
-
-  // PC dropdown
-  let openPanel = null;
-  function closePanel() {
-    if (openPanel) {
-      openPanel.remove();
-      openPanel = null;
+  // ---------- 답을 펼쳐 둔 선택 버튼 (평형·가용 예산·희망 공사 시기·방문 지점) ----------
+  // 희망 공사 시기는 이번 달부터 12개월을 한국 시간 기준으로 만든다(랜딩과 같은 값).
+  const monthBox = document.getElementById("scheduleOpts");
+  if (monthBox) {
+    const now = new Date(Date.now() + 9 * 3600 * 1000);
+    let html = "";
+    let year = 0;
+    for (let i = 0; i < 12; i++) {
+      const d = new Date(
+        Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + i, 1),
+      );
+      const y = d.getUTCFullYear();
+      const m = d.getUTCMonth() + 1;
+      if (y !== year) {
+        html += `<p class="est-yr">${y}년</p>`;
+        year = y;
+      }
+      html += `<button type="button" class="est-opt" data-v="${y}년 ${m}월" aria-pressed="false">${m}월</button>`;
     }
-  }
-  document.addEventListener("click", (e) => {
-    if (
-      openPanel &&
-      !openPanel.contains(e.target) &&
-      !e.target.classList.contains("select-btn")
-    )
-      closePanel();
-  });
-  window.addEventListener("scroll", closePanel, { passive: true });
-
-  function openDropdown(btn, name) {
-    closePanel();
-    const panel = document.createElement("div");
-    panel.className = "select-panel";
-    SELECT_OPTIONS[name].forEach((v) => {
-      const o = document.createElement("div");
-      o.className = "opt" + (selections[name] === v ? " sel" : "");
-      o.textContent = v;
-      o.addEventListener("click", () => {
-        setSelectValue(name, v);
-        closePanel();
-      });
-      panel.appendChild(o);
-    });
-    const r = btn.getBoundingClientRect();
-    panel.style.top = window.scrollY + r.bottom + 6 + "px";
-    panel.style.left = window.scrollX + r.left + "px";
-    panel.style.width = r.width + "px";
-    document.body.appendChild(panel);
-    openPanel = panel;
+    monthBox.insertAdjacentHTML("afterbegin", html);
   }
 
-  // Mobile bottom sheet
-  const sheet = document.getElementById("sheet");
-  const backdrop = document.getElementById("sheetBackdrop");
-  const sheetTitle = document.getElementById("sheetTitle");
-  const sheetOpts = document.getElementById("sheetOpts");
-  function openSheet(name, title) {
-    sheetTitle.textContent = title;
-    sheetOpts.innerHTML = "";
-    SELECT_OPTIONS[name].forEach((v) => {
-      const o = document.createElement("div");
-      o.className = "opt" + (selections[name] === v ? " sel" : "");
-      o.textContent = v;
-      o.addEventListener("click", () => {
-        setSelectValue(name, v);
-        closeSheet();
-      });
-      sheetOpts.appendChild(o);
-    });
-    backdrop.classList.add("open");
-    requestAnimationFrame(() => sheet.classList.add("open"));
-  }
-  function closeSheet() {
-    sheet.classList.remove("open");
-    backdrop.classList.remove("open");
-  }
-  if (backdrop) backdrop.addEventListener("click", closeSheet);
-
-  document.querySelectorAll(".select-btn").forEach((btn) => {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const name = btn.dataset.select;
-      if (isMobile()) openSheet(name, btn.dataset.title);
-      else openDropdown(btn, name);
-    });
+  form.addEventListener("click", (e) => {
+    const btn = e.target.closest(".est-opt");
+    if (!btn) return;
+    const group = btn.closest("[data-group]");
+    if (!group) return;
+    group
+      .querySelectorAll(".est-opt")
+      .forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));
+    selections[group.dataset.group] = btn.dataset.v || btn.textContent.trim();
+    // 버튼은 input·change 이벤트를 내지 않으므로 첫 선택도 작성 시작으로 센다.
+    markFormStarted();
+    clearInvalid(group.dataset.group);
   });
 
   // ---------- Validation ----------
@@ -150,9 +92,9 @@
     { f: "phone", get: () => val("phone"), label: "연락처" },
     { f: "email", get: () => val("email"), label: "이메일" },
     { f: "address", get: () => val("address"), label: "상세주소" },
-    { f: "space_size", get: () => selections.space_size, label: "평형대" },
-    { f: "budget", get: () => val("budget"), label: "가용 예산" },
-    { f: "schedule", get: () => val("schedule"), label: "희망 일정" },
+    { f: "space_size", get: () => selections.space_size, label: "평형" },
+    { f: "budget", get: () => selections.budget, label: "가용 예산" },
+    { f: "schedule", get: () => selections.schedule, label: "희망 공사 시기" },
     { f: "branch", get: () => selections.branch, label: "방문 상담 지점" },
     {
       f: "privacy",
@@ -223,8 +165,10 @@
     // 1) DOM 값 캡처 → 2) 즉시 완료 화면 → 3) 백그라운드 전송
     const payload = buildSubmitPayload();
     form.style.display = "none";
-    const proc = document.querySelector(".est-process");
-    if (proc) proc.style.display = "none";
+    const head = document.querySelector(".est-apply-head");
+    if (head) head.style.display = "none";
+    const carryBanner = document.querySelector(".est-carry");
+    if (carryBanner) carryBanner.style.display = "none";
     document.getElementById("estComplete").style.display = "block";
     // 접수를 마쳤음을 남긴다 — 이탈 팝업이 다시 붙잡지 않게 한다.
     // 세션 키는 이번 방문용, localStorage 시각은 방문을 넘어 30일간 유효하다.
@@ -233,7 +177,10 @@
       sessionStorage.setItem("day1_lead_done", "1");
       localStorage.setItem("day1_lead_done_at", String(Date.now()));
     } catch (e) {}
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    // 완료 안내는 신청서 자리에 뜬다. 맨 위(첫 화면 사진)로 올리면 안내가 보이지 않는다.
+    document
+      .getElementById("apply")
+      .scrollIntoView({ behavior: "smooth", block: "start" });
     // 전환은 여기서 찍지 않는다 — submitInBackground 가 서버 확정 후에 찍는다.
     submitInBackground(payload);
   });
@@ -338,9 +285,9 @@
       postcode: val("postcode"),
       address: val("address"),
       address_detail: val("address_detail"),
-      schedule: val("schedule"),
+      schedule: selections.schedule || "",
       branch: selections.branch || "",
-      budget: val("budget"),
+      budget: selections.budget || "",
       detail: val("detail"),
       referral: attribution.label || "",
       privacy_agreed: document.getElementById("privacy").checked
@@ -656,4 +603,165 @@
   } catch (e) {}
 
   applyCarry();
+
+  // 천천히 출발해 천천히 멈추는 이동. 브라우저 기본 부드러운 스크롤은 0.3~0.45초 만에
+  // 급하게 움직여 장면이 바뀔 때 덜컥거린다. 멈추는 함수를 돌려준다.
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function glide(el, to, ms, done) {
+    const win = el === window;
+    const from = win ? window.scrollY : el.scrollLeft;
+    const t0 = performance.now();
+    let stopped = false;
+    const step = (now) => {
+      if (stopped) return;
+      const p = Math.min(1, (now - t0) / ms);
+      const v =
+        from + (to - from) * (p < 0.5 ? 4 * p ** 3 : 1 - (2 - 2 * p) ** 3 / 2);
+      // reset.css 의 scroll-behavior: smooth 가 프레임마다 끼어들지 않게 instant 로 옮긴다
+      if (win) window.scrollTo({ top: v, behavior: "instant" });
+      else el.scrollTo({ left: v, behavior: "instant" });
+      if (p < 1) requestAnimationFrame(step);
+      else if (done) done();
+    };
+    requestAnimationFrame(step);
+    return () => {
+      stopped = true;
+      if (done) done();
+    };
+  }
+
+  // ============================================================
+  // 첫 화면: 완공 현장 사진 넘김 (2026-12-01 데이원 수정요청)
+  // 문구는 첫 사진 칸 안에 있어 넘기면 사진과 함께 밀려 나가고, 넘김 막대·장 수·현장명은 모든 장에 남는다.
+  // 손으로 넘기면 자동 넘김을 멈추고, 마지막 사진에서 멈춘다.
+  // ============================================================
+  (function setupHero() {
+    const box = document.getElementById("estHeroSlides");
+    const story = document.getElementById("estHeroStory");
+    const count = document.getElementById("estHeroCount");
+    const site = document.getElementById("estHeroSite");
+    if (!box || !story || !count || !site) return;
+    const slides = [...box.children];
+    const imgs = slides.map((s) => s.querySelector("img"));
+    let cur = 0;
+    const show = (i) => {
+      if (i === cur || !imgs[i]) return;
+      cur = i;
+      site.textContent = imgs[i].dataset.label || "";
+      count.textContent = `${i + 1} / ${imgs.length}`;
+      if (!reduceMotion) {
+        [site, count].forEach((el) =>
+          el.animate(
+            { opacity: [0, 1] },
+            { duration: 450, easing: "ease-out" },
+          ),
+        );
+      }
+      [...story.children].forEach((m, k) => m.classList.toggle("on", k <= i));
+    };
+    box.addEventListener(
+      "scroll",
+      () => show(Math.round(box.scrollLeft / box.clientWidth)),
+      { passive: true },
+    );
+    if (reduceMotion) return;
+    let stopGlide = null;
+    // runaway-ok: 네트워크 호출 없는 화면 넘김 타이머. 숨긴 탭·첫 화면을 벗어난 동안은 넘기지 않고, 손으로 넘기거나 마지막 사진에서 멈춘다
+    const timer = setInterval(() => {
+      if (document.hidden || window.scrollY > box.clientHeight / 2) return;
+      if (cur >= imgs.length - 1) return clearInterval(timer);
+      const next = imgs[cur + 1];
+      // 다음 사진을 아직 못 받았으면 받기 시작만 하고 다음 차례에 넘긴다(빈 화면이 지나가지 않게)
+      if (!next.complete) {
+        next.loading = "eager";
+        return;
+      }
+      // 넘기는 동안은 칸 맞춤을 꺼야 이동 곡선이 끊기지 않는다
+      box.classList.add("is-gliding");
+      stopGlide = glide(box, slides[cur + 1].offsetLeft, 800, () =>
+        box.classList.remove("is-gliding"),
+      );
+    }, 3500);
+    ["pointerdown", "touchstart", "wheel"].forEach((t) =>
+      box.addEventListener(
+        t,
+        () => {
+          clearInterval(timer);
+          if (stopGlide) stopGlide();
+        },
+        { passive: true, once: true },
+      ),
+    );
+    // 두 번째 사진은 첫 사진이 뜬 뒤 미리 받아 둔다
+    const first = imgs[0];
+    if (first.complete) imgs[1].loading = "eager";
+    else
+      first.addEventListener("load", () => (imgs[1].loading = "eager"), {
+        once: true,
+      });
+    box.addEventListener(
+      "scroll",
+      () => {
+        if (imgs[cur + 1]) imgs[cur + 1].loading = "eager";
+      },
+      { passive: true },
+    );
+  })();
+
+  // ============================================================
+  // 처음 열면 신청서로 내려간다 (2026-12-01 데이원 수정요청)
+  // 입력란을 기본으로 보여 주되, 부드럽게 내려가는 움직임으로 위에 사진이 있다는 것을 알린다.
+  // 방문자가 먼저 화면을 만졌거나, 주소에 #이 있거나, 이어쓰기 팝업에서 넘어와
+  // applyCarry 가 이미 자리를 잡은 경우에는 움직이지 않는다.
+  // ============================================================
+  (function autoScrollToForm() {
+    const apply = document.getElementById("apply");
+    if (!apply || location.hash || document.querySelector(".est-carry")) return;
+    let touched = false;
+    let stopGlide = null;
+    // 방문자가 손대면 내려가던 중이라도 그 자리에서 멈춘다
+    ["pointerdown", "touchstart", "wheel", "keydown"].forEach((t) =>
+      window.addEventListener(
+        t,
+        () => {
+          touched = true;
+          if (stopGlide) stopGlide();
+        },
+        { passive: true, once: true },
+      ),
+    );
+    const go = () => {
+      if (touched || window.scrollY > 40) return;
+      const margin = parseFloat(getComputedStyle(apply).scrollMarginTop) || 0;
+      const top = apply.getBoundingClientRect().top + window.scrollY - margin;
+      if (reduceMotion) window.scrollTo({ top, behavior: "instant" });
+      else stopGlide = glide(window, top, 1000);
+    };
+    // 첫 사진이 보인 뒤 잠깐 머물렀다가 내려간다(사진이 늦어도 2초 뒤에는 내려간다)
+    const first = document.querySelector("#estHeroSlides img");
+    const shown =
+      first && !first.complete
+        ? Promise.race([
+            first.decode().catch(() => {}),
+            new Promise((r) => setTimeout(r, 2000)),
+          ])
+        : Promise.resolve();
+    shown.then(() => setTimeout(go, 900));
+  })();
+
+  // Meta 정보 전달 안내: 기본 <dialog>. 바깥(배경)을 눌러도 닫힌다.
+  const metaDlg = document.getElementById("estMetaInfo");
+  const metaBtn = document.getElementById("btnMetaInfo");
+  if (metaDlg && metaBtn && typeof metaDlg.showModal === "function") {
+    metaBtn.addEventListener("click", () => metaDlg.showModal());
+    metaDlg.addEventListener("click", (e) => {
+      const r = metaDlg.getBoundingClientRect();
+      const outside =
+        e.clientX < r.left ||
+        e.clientX > r.right ||
+        e.clientY < r.top ||
+        e.clientY > r.bottom;
+      if (outside) metaDlg.close();
+    });
+  }
 })();

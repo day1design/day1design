@@ -32,6 +32,23 @@
 
   function classifySource(raw) {
     const text = String(raw || "").toLowerCase();
+    // 바이럴 전용 계정(블로그·인스타·스레드·Facebook 페이지)은 utm_source 값으로만 가른다. 리퍼러가 네이버 블로그·인스타·스레드라
+    // 아래 naver·meta 분기에 먼저 걸리지 않도록 맨 앞에서 판별한다 (2026-11-21, 워커 normalizeEstimateAttribution 과 같은 규칙).
+    const viral = /(?:^|\s)viral-(blog|insta|thread|page|clip)(?:\s|$)/.exec(text);
+    if (viral) {
+      return {
+        blog: { source: "viral_blog", platform: "바이럴블로그" },
+        insta: { source: "viral_insta", platform: "바이럴인스타" },
+        thread: { source: "viral_threads", platform: "바이럴스레드" },
+        page: { source: "viral_page", platform: "바이럴페이지" },
+        clip: { source: "viral_clip", platform: "바이럴클립" },
+      }[viral[1]];
+    }
+    // 네이버 성과형 디스플레이 광고(GFA)는 utm_source naver-gfa 로 들어온다. 아래 naver 분기에 걸려
+    // 검색·블로그와 합쳐지지 않도록 바이럴처럼 정확히 일치할 때만 먼저 잡는다 (2026-11-26, 워커와 같은 규칙).
+    if (/(?:^|\s)naver-gfa(?:\s|$)/.test(text)) {
+      return { source: "naver_gfa", platform: "네이버GFA" };
+    }
     // 인스타 프로필(리틀리) 링크 = 오가닉. 계정별로 갈라 보고, Meta 유료광고보다
     // 먼저 판별한다 (아래 meta 분기의 instagram 이 이 값을 먼저 삼킨다).
     if (/instagram-official/.test(text)) {
@@ -114,14 +131,24 @@
       (params.has("nclid") && "nclid") ||
       "";
     let referrerHost = "";
+    let viralReferrer = "";
     try {
       const referrer = document.referrer ? new URL(document.referrer) : null;
       if (referrer && referrer.hostname !== location.hostname) {
         referrerHost = referrer.hostname;
+        // 신규 블로그(day1design_project1) 글 안 링크는 UTM 이 없다. 리퍼러 경로의 블로그 아이디로 바이럴 블로그로 본다
+        // (2026-12-04, 워커 viral-sources.js 와 같은 규칙).
+        if (
+          !utmSource &&
+          /^(?:m\.)?blog\.naver\.com$/i.test(referrer.hostname) &&
+          /(?:^\/|[?&]blogId=)day1design_project1(?:[/?&#]|$)/i.test(referrer.pathname + referrer.search)
+        ) {
+          viralReferrer = "viral-blog";
+        }
       }
     } catch {}
 
-    const raw = [utmSource, clickSource, referrerHost, utmMedium]
+    const raw = [viralReferrer, utmSource, clickSource, referrerHost, utmMedium]
       .filter(Boolean)
       .join(" ");
     if (!raw && !campaign && !adId && !fbclid) {
@@ -200,6 +227,47 @@
     } catch {}
   }
   window.day1PixelBeacon = pixelBeacon;
+  // ===== 네이버 광고 전환 추적(wcslog, 2026-11-26) =====
+  // config.js 의 DAY1_NAVER_WA(네이버 공통키)가 비어 있으면 아무것도 받지 않는다.
+  // 광고 유입 정보(NaPm)는 착지 페이지에서 저장돼야 하므로 랜딩·견적 페이지는 바로 받고,
+  // 나머지 페이지는 로드 뒤에 받는다. 신청완료(lead)는 메타 Lead 와 같은 시점
+  // (day1Track("generate_lead"))에 보내고, 스크립트가 오기 전에 생긴 전환은 기다렸다 보낸다.
+  const naverWa = String(window.DAY1_NAVER_WA || "").trim();
+  const naverEnabled = /^[A-Za-z0-9_]{4,40}$/.test(naverWa);
+  const naverPending = [];
+  let naverReady = false;
+  function naverConversion(type) {
+    if (!naverEnabled) return;
+    if (!naverReady) return void naverPending.push(type);
+    try {
+      window.wcs.trans({ type });
+    } catch {}
+  }
+  function startNaverWcs() {
+    const s = document.createElement("script");
+    s.async = true;
+    s.src = "https://wcs.naver.net/wcslog.js";
+    s.onload = () => {
+      try {
+        window.wcs_add = window.wcs_add || {};
+        window.wcs_add.wa = naverWa;
+        window.wcs.inflow("day1design.co.kr");
+        window.wcs_do();
+        naverReady = true;
+        naverPending.splice(0).forEach((type) => window.wcs.trans({ type }));
+      } catch {}
+    };
+    document.head.appendChild(s);
+  }
+  if (naverEnabled) {
+    const naverPath = location.pathname;
+    if (naverPath.startsWith("/lp/") || naverPath.includes("/estimates")) startNaverWcs();
+    else if (document.readyState === "complete") setTimeout(startNaverWcs, 1500);
+    else
+      window.addEventListener("load", () => setTimeout(startNaverWcs, 1500), {
+        once: true,
+      });
+  }
 
   window.day1Track = function day1Track(eventName, params = {}, metaOpts = {}) {
     const name = String(eventName || "").trim();
@@ -227,6 +295,8 @@
         window.fbq("track", metaEvent);
       }
     }
+    // 네이버 광고 전환: 신청완료(lead)
+    if (name === "generate_lead") naverConversion("lead");
     // pixel_events 적재 — Lead 는 서버 CAPI 가 channel=both 로 기록하므로 제외(중복방지)
     if (metaEvent && metaEvent !== "Lead") {
       pixelBeacon(metaEvent, name, metaOpts && metaOpts.eventID, params);

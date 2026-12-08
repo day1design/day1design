@@ -21,6 +21,21 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+
+# 2026-12-08: 운영 기준을 main 하나로 합쳤다. 홈페이지·관리자는 main 푸시로 Vercel 이 배포하고,
+# 작업트리를 통째로 vercel --prod 하면 커밋하지 않은 파일이 섞이므로 막는다.
+if ($Target -in 'main', 'admin', 'all') {
+  Write-Host "홈페이지·관리자는 main 에 커밋·푸시하면 Vercel 이 배포합니다. 작업트리 vercel --prod 는 막아 두었습니다." -ForegroundColor Red
+  exit 1
+}
+if ($Target -eq 'worker') {
+  $branch = (git -C $root rev-parse --abbrev-ref HEAD 2>$null)
+  $dirty = (git -C $root status --porcelain -- worker 2>$null)
+  if ($branch -ne 'main' -or $dirty) {
+    Write-Host "Worker 는 main 브랜치에서 worker 폴더 변경을 모두 커밋한 뒤에만 배포합니다. 지금 브랜치: $branch" -ForegroundColor Red
+    exit 1
+  }
+}
 $envFile = Join-Path $root 'site/.env.local'
 
 if (-not (Test-Path $envFile)) {

@@ -1,6 +1,4 @@
-.env
-.env.*
+.env.local
 .vercel
 .assetsignore
 .gitignore
-*.log

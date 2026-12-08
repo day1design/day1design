@@ -1,0 +1,17 @@
+# day1design-guard: 홈페이지 미끼 경로 신고 → Vercel 방화벽 차단 목록(설명: README.md)
+# 시크릿(wrangler secret put, 값은 printf "%s" 로 넣는다): GUARD_SECRET, GUARD_ADMIN_TOKEN, VERCEL_FW_TOKEN,
+#   VERCEL_GUARD_TEAM, VERCEL_GUARD_PROJECTS, GUARD_ALLOW_IPS, INFRA_BOT_TOKEN, INFRA_CHAT_ID
+name = "day1design-guard"
+main = "src/index.js"
+compatibility_date = "2026-04-01"
+account_id = "e0743a1e090e8089f43874775844bcc4"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "day1design-guard"
+# 운영 D1 을 만든 뒤 scripts/apply.sh 가 실제 id 로 바꾼다. 로컬 검증(wrangler dev --local)은 이 값 그대로 동작한다.
+database_id = "b9e38eac-2662-44ad-8e0f-455bba0da1f2"
+
+[triggers]
+crons = ["23 */6 * * *"]

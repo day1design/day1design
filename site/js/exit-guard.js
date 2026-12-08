@@ -41,6 +41,17 @@
   var STAY_CONFIRM_MS = 15000; // 닫고 이만큼 머물면 "붙잡힘" 으로 확정
   var ESTIMATE_PATH = "/pages/estimates";
 
+  // 페이지별 연결(지역 랜딩 /lp/*). 랜딩은 신청 폼이 같은 화면에 있으므로 견적문의
+  // 페이지로 보내지 않고, 팝업에서 받은 이름·연락처를 그 자리의 폼에 채운다.
+  //   beforeShow() → false 면 이번 뒤로가기는 팝업 대신 페이지가 처리한다(열린 모달 닫기)
+  //   fields()     → 팝업 단계 저장에 함께 실을 값(유입 꼬리표)
+  //   onCarry(p)   → 폼 이동 대신 호출된다. p = { name, phone, ts, leadKey }
+  // 정의가 없으면 예전 동작(견적문의로 이동) 그대로다.
+  function pageHook() {
+    var h = window.DAY1_EXIT_GUARD;
+    return h && typeof h === "object" ? h : null;
+  }
+
   function ss(key) {
     try {
       return sessionStorage.getItem(key);
@@ -264,15 +275,17 @@
     '<li><span class="num">8단계</span><span class="lbl"><b>표준 진행 절차</b>내방미팅부터 A/S까지</span></li>' +
     '<li><span class="num">3D</span><span class="lbl"><b>시뮬레이션 제공</b>실측 도면 기반 사전 확인</span></li>' +
     "</ul></aside>" +
-    '<div class="eg-form">' +
+    // 입력 칸을 <form> 으로 감싸고 name 을 단다 — 브라우저·Meta 앱의 자동 입력이 이름·전화번호 칸으로 알아본다.
+    // 제출 버튼이 없어(type=button) 엔터로 폼이 제출되지 않고, 제출 이벤트가 와도 build() 가 막는다.
+    '<form class="eg-form" novalidate autocomplete="on">' +
     '<span class="eg-badge">무료 견적 상담</span>' +
     '<h2 id="d1egTitle">견적만 받아보고 가셔도 됩니다.</h2>' +
     '<p class="eg-lead">이름과 연락처를 먼저 남겨두시면, 이어지는 화면에서 나머지 항목만 채우시면 됩니다. 상담을 신청하셔도 계약 의무는 없습니다.</p>' +
     '<div class="eg-f" data-f="name"><label for="d1egName">이름 <span class="req">*</span></label>' +
-    '<input type="text" id="d1egName" autocomplete="name" placeholder="이름을 입력해주세요">' +
+    '<input type="text" id="d1egName" name="name" autocomplete="name" placeholder="이름을 입력해주세요">' +
     '<div class="eg-err">이름을 입력해주세요.</div></div>' +
     '<div class="eg-f" data-f="phone"><label for="d1egPhone">연락처 <span class="req">*</span></label>' +
-    '<input type="tel" id="d1egPhone" inputmode="numeric" autocomplete="tel" placeholder="연락 가능한 번호를 입력해주세요">' +
+    '<input type="tel" id="d1egPhone" name="phone" inputmode="numeric" autocomplete="tel" placeholder="연락 가능한 번호를 입력해주세요">' +
     '<div class="eg-err">연락처 형식을 확인해주세요.</div></div>' +
     '<label class="eg-agree" data-f="privacy"><input type="checkbox" id="d1egAgree">' +
     '<span>상담 진행을 위한 <a href="/pages/privacy" target="_blank" rel="noopener">개인정보 수집·이용</a>에 동의합니다. (필수)</span></label>' +
@@ -280,7 +293,7 @@
     '<p class="eg-note">남은 항목 5개 · 1분이면 끝납니다</p>' +
     '<button class="eg-leave" type="button">다음에 볼게요</button>' +
     '<p class="eg-hours">상담 가능 시간 · 평일 09:00~18:00 / 토요일 10:00~15:00<br>입력하신 정보는 상담 목적으로만 사용합니다.</p>' +
-    "</div>";
+    "</form></div>";
 
   function build() {
     var style = document.createElement("style");
@@ -295,6 +308,10 @@
     });
     el.querySelector(".eg-x").addEventListener("click", hide);
     el.querySelector(".eg-cta").addEventListener("click", submit);
+    el.querySelector(".eg-form").addEventListener("submit", function (e) {
+      e.preventDefault(); // 페이지 이동 금지 — 저장은 submit() 한 곳에서만
+      submit();
+    });
     el.querySelector(".eg-leave").addEventListener("click", leave);
     el.querySelectorAll("input").forEach(function (input) {
       input.addEventListener("input", function () {
@@ -379,6 +396,9 @@
     var agreeEl = document.getElementById("d1egAgree");
     var name = (nameEl.value || "").trim();
     var phoneRaw = (phoneEl.value || "").replace(/[^0-9]/g, "");
+    // 자동 입력은 번호를 「+82 10-1234-5678」로 넣기도 한다. 국가번호를 떼고 010 으로 받는다.
+    if (/^821[016789][0-9]{7,8}$/.test(phoneRaw))
+      phoneRaw = "0" + phoneRaw.slice(2);
     var okName = name.length >= 2 && name.length <= 50;
     var okPhone = /^01[016789][0-9]{7,8}$/.test(phoneRaw);
     markInvalid("name", !okName);
@@ -434,6 +454,15 @@
       if (raw) fd.append("session_id", String(JSON.parse(raw).id || ""));
     } catch (e) {}
     if (window.DAY1_INFLOW_APP) fd.append("inflow_app", window.DAY1_INFLOW_APP);
+    var hook = pageHook();
+    if (hook && typeof hook.fields === "function") {
+      try {
+        var extra = hook.fields() || {};
+        Object.keys(extra).forEach(function (k) {
+          if (extra[k]) fd.append(k, String(extra[k]));
+        });
+      } catch (e) {}
+    }
 
     return fetch(base + "/api/estimates", { method: "POST", body: fd })
       .then(function (r) {
@@ -445,10 +474,13 @@
   }
 
   function goToForm(payload) {
+    var hook = pageHook();
+    var inPage = !!(hook && typeof hook.onCarry === "function");
     // 값은 sessionStorage 로만 옮긴다. URL 쿼리에 실으면 이름·연락처가 브라우저
-    // 히스토리·리퍼러·서버 로그·GA4 보고서에 그대로 남는다.
+    // 히스토리·리퍼러·서버 로그·GA4 보고서에 그대로 남는다. 같은 화면의 폼에 채울
+    // 때(랜딩)는 옮길 필요가 없으므로 "이미 넘겼다" 표시만 남긴다.
     try {
-      sessionStorage.setItem(CARRY_KEY, JSON.stringify(payload));
+      if (!inPage) sessionStorage.setItem(CARRY_KEY, JSON.stringify(payload));
       sessionStorage.setItem(CARRIED_KEY, "1");
     } catch (e) {}
     if (typeof window.day1Track === "function") {
@@ -459,6 +491,16 @@
     cancelStayTimer();
     if (popup) popup.classList.remove("open");
     document.body.style.overflow = "";
+    document.removeEventListener("keydown", onKey);
+    if (inPage) {
+      try {
+        hook.onCarry(payload);
+        return;
+      } catch (e) {} // 페이지 쪽 연결이 실패하면 견적문의로 보낸다(값은 그쪽에서 이어받는다)
+      try {
+        sessionStorage.setItem(CARRY_KEY, JSON.stringify(payload));
+      } catch (e) {}
+    }
     location.href = ESTIMATE_PATH + "?from=exit";
   }
 
@@ -510,9 +552,25 @@
       return;
     }
 
+    // 페이지가 이번 뒤로가기를 직접 처리했으면(랜딩: 열린 모달 닫기) 팝업을 띄우지
+    // 않고 가드 엔트리만 다시 쌓는다.
+    var hook = pageHook();
+    if (hook && typeof hook.beforeShow === "function") {
+      var go = true;
+      try {
+        go = hook.beforeShow() !== false;
+      } catch (e) {}
+      if (!go) {
+        history.pushState({ d1Guard: 1 }, "");
+        return;
+      }
+    }
+
     // 어드민이 등록한 팝업이 이미 떠 있으면 두 겹으로 겹치지 않게 건너뛴다.
+    // 화면에 보이는 것만 센다 — 랜딩은 어드민 팝업을 CSS 로 숨겨 두므로, 숨은
+    // 요소까지 세면 이 팝업이 영영 뜨지 않는다.
     var other = document.querySelector("#popupRoot .popup-overlay");
-    if (other) {
+    if (other && other.getClientRects().length) {
       history.pushState({ d1Guard: 1 }, "");
       return;
     }

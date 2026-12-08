@@ -35,5 +35,7 @@
 
 ## 배포
 
-- 배포는 항상 `git commit + push` 경유. Worker 는 commit 이후에만 `wrangler deploy`. (작업트리 직접 배포 금지 — `feedback_deploy_via_git_push`)
-- 통합 배포 스크립트: `scripts/deploy.ps1 all|worker|main`.
+- **main = 운영 코드.** 2026-12-08 에 main 과 `release/admin-20260911` 을 운영 배포본 기준으로 합쳤다. release 브랜치와 그 worktree 는 더 이상 쓰지 않는다.
+- 홈페이지·관리자: main 에 바꾼 파일만 커밋·푸시하면 Vercel 이 운영 배포한다. 작업트리 `vercel --prod` 와 `deploy.ps1 main|admin|all` 은 막아 두었다.
+- Worker: main 에 커밋한 뒤 main 작업트리 `worker` 폴더에서 `wrangler deploy` 한다(`scripts/deploy.ps1 worker` 는 main 이 아니거나 worker 에 커밋 안 한 변경이 있으면 멈춘다).
+- 운영에 안 나갈 미완성 작업은 main 작업트리에 쌓지 말고 별도 브랜치·worktree 에서 한다. 미완성 변경이 main 작업트리에 쌓이면 main 과 운영이 다시 갈라진다. 합치기 전까지 main 작업트리에 있던 미완성 작업은 `wip/main-20261208` 브랜치에 있다.

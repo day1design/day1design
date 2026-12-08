@@ -173,11 +173,13 @@
       crossorigin
     />
     <link rel="preconnect" href="https://t1.daumcdn.net" crossorigin />
+    <link rel="preload" as="image" href="https://img.day1design.co.kr/images/estimates-hero/2026-12/m-01-dongbundang-parkview-49.webp" media="(max-width: 991px)" fetchpriority="high" />
+    <link rel="preload" as="image" href="https://img.day1design.co.kr/images/estimates-hero/2026-12/pc-01-dongbundang-parkview-49.webp" media="(min-width: 992px)" fetchpriority="high" />
     <link rel="stylesheet" href="../css/fonts.css?v=core-9da0100af3" />
     <link rel="stylesheet" href="../css/variables.css?v=20260715-fontfix" />
     <link rel="stylesheet" href="../css/reset.css" />
     <link rel="stylesheet" href="../css/common.css?v=20260715-konav" />
-    <link rel="stylesheet" href="../css/estimates.css?v=20260828-email" />
+    <link rel="stylesheet" href="../css/estimates.css?v=20261201-hero" />
     <script
       src="//t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js"
       defer
@@ -225,207 +227,207 @@
       <a href="estimates.html">ESTIMATE</a>
     </div>
 
-    <div class="est-wrap">
-      <!-- Process -->
-      <div class="est-process">
-        <h1 class="title">&lt;견적문의&gt;</h1>
-        <p class="eyebrow">데이원과 함께하기</p>
-        <div class="est-steps">
-          <div class="est-step">
-            <div class="num">1</div>
-            <div class="bubble">견적 문의</div>
+    <main class="est-lp">
+      <!-- 첫 화면: 완공 현장 8곳 사진 넘김(2026-12-01 데이원 수정요청). 사진은 자르지 않고 원본 비율 그대로(모바일 세로 2:3 · PC 가로 3:2) -->
+      <section class="est-hero" id="estHero" aria-label="데이원디자인 완공 현장">
+        <div class="est-hero-slides" id="estHeroSlides">
+          <div class="est-slide">
+            <picture>
+              <source media="(min-width: 992px)" srcset="https://img.day1design.co.kr/images/estimates-hero/2026-12/pc-01-dongbundang-parkview-49.webp" width="2400" height="1600" />
+              <img src="https://img.day1design.co.kr/images/estimates-hero/2026-12/m-01-dongbundang-parkview-49.webp" width="1200" height="1800" alt="성남 동분당 파크뷰 49평 완공 현장" data-label="성남 동분당 파크뷰 49py" fetchpriority="high" decoding="async" />
+            </picture>
+            <div class="est-hero-copy">
+              <p class="est-eyebrow">Seoul · Bundang · Pangyo</p>
+              <h1>‘우리 집 <em>인테리어 견적</em>’<br />‘<em class="em-big">1분</em>’이면 충분합니다</h1>
+            </div>
           </div>
-          <div class="est-step">
-            <div class="num">2</div>
-            <div class="bubble">방문 상담</div>
+          <picture>
+            <source media="(min-width: 992px)" srcset="https://img.day1design.co.kr/images/estimates-hero/2026-12/pc-02-jamsil-ricenz-33.webp" width="2400" height="1600" />
+            <img src="https://img.day1design.co.kr/images/estimates-hero/2026-12/m-02-jamsil-ricenz-33.webp" width="1200" height="1800" alt="잠실 리센츠 33평 완공 현장" data-label="잠실 리센츠 33py" loading="lazy" decoding="async" />
+          </picture>
+          <picture>
+            <source media="(min-width: 992px)" srcset="https://img.day1design.co.kr/images/estimates-hero/2026-12/pc-03-pangyo-sanun14-44.webp" width="2400" height="1600" />
+            <img src="https://img.day1design.co.kr/images/estimates-hero/2026-12/m-03-pangyo-sanun14-44.webp" width="1200" height="1800" alt="판교 산운마을 14단지 44평 완공 현장" data-label="판교 산운마을 14단지 44py" loading="lazy" decoding="async" />
+          </picture>
+          <picture>
+            <source media="(min-width: 992px)" srcset="https://img.day1design.co.kr/images/estimates-hero/2026-12/pc-04-gwanggyo-hillstate-62.webp" width="2400" height="1600" />
+            <img src="https://img.day1design.co.kr/images/estimates-hero/2026-12/m-04-gwanggyo-hillstate-62.webp" width="1200" height="1800" alt="광교 힐스테이트 62평 완공 현장" data-label="광교 힐스테이트 62py" loading="lazy" decoding="async" />
+          </picture>
+          <picture>
+            <source media="(min-width: 992px)" srcset="https://img.day1design.co.kr/images/estimates-hero/2026-12/pc-05-jamsil-raemian-ipark-35.webp" width="2400" height="1600" />
+            <img src="https://img.day1design.co.kr/images/estimates-hero/2026-12/m-05-jamsil-raemian-ipark-35.webp" width="1200" height="1800" alt="잠실 래미안 아이파크 35평 완공 현장" data-label="잠실 래미안 아이파크 35py" loading="lazy" decoding="async" />
+          </picture>
+          <picture>
+            <source media="(min-width: 992px)" srcset="https://img.day1design.co.kr/images/estimates-hero/2026-12/pc-06-pangyo-th212-49.webp" width="2400" height="1600" />
+            <img src="https://img.day1design.co.kr/images/estimates-hero/2026-12/m-06-pangyo-th212-49.webp" width="1200" height="1800" alt="판교 TH212 49평 완공 현장" data-label="판교 TH212 49py" loading="lazy" decoding="async" />
+          </picture>
+          <picture>
+            <source media="(min-width: 992px)" srcset="https://img.day1design.co.kr/images/estimates-hero/2026-12/pc-07-yongin-seongbok-xi-39.webp" width="2400" height="1600" />
+            <img src="https://img.day1design.co.kr/images/estimates-hero/2026-12/m-07-yongin-seongbok-xi-39.webp" width="1200" height="1800" alt="용인 성복자이 39평 완공 현장" data-label="용인 성복자이 39py" loading="lazy" decoding="async" />
+          </picture>
+          <picture>
+            <source media="(min-width: 992px)" srcset="https://img.day1design.co.kr/images/estimates-hero/2026-12/pc-08-mabuk-blooming-59.webp" width="2400" height="1600" />
+            <img src="https://img.day1design.co.kr/images/estimates-hero/2026-12/m-08-mabuk-blooming-59.webp" width="1200" height="1800" alt="마북동 블루밍 구성더센트럴 59평 완공 현장" data-label="마북동 블루밍 구성더센트럴 59py" loading="lazy" decoding="async" />
+          </picture>
+        </div>
+        <div class="est-hero-foot">
+          <div class="est-hero-story" id="estHeroStory" aria-hidden="true">
+            <i class="on"></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
           </div>
-          <div class="est-step">
-            <div class="num">3</div>
-            <div class="bubble">실측 및<br />디자인 미팅</div>
+          <p class="est-hero-count" id="estHeroCount">1 / 8</p>
+          <p class="est-hero-site" id="estHeroSite">성남 동분당 파크뷰 49py</p>
+        </div>
+      </section>
+
+      <!-- 강점 3줄 -->
+      <section class="est-usp">
+        <div class="est-usp-in">
+          <div class="usp">
+            <h3>1.1.1 시스템</h3>
+            <p>한 프로젝트별 <b>'PM 1+디자이너 1+현장감리 1'</b>의 팀 구성으로 밀착관리</p>
           </div>
-          <div class="est-step">
-            <div class="num">4</div>
-            <div class="bubble">공사 시작</div>
+          <div class="usp">
+            <h3>라이프&amp;무드 밸런싱</h3>
+            <p><b>실용성</b>과 <b>절제된 미감</b>의 완벽한 밸런스</p>
+          </div>
+          <div class="usp">
+            <h3>데이원 케어</h3>
+            <p>프로젝트 <b>A/S 전담팀</b>의 철저하고 <b>신속한 방문 케어</b></p>
           </div>
         </div>
-      </div>
+      </section>
 
-      <!-- Form -->
-      <form class="est-form" id="estForm" onsubmit="return false;">
-        <div class="est-field" data-field="name">
-          <label class="lbl" for="name">이름 <span class="req">*</span></label>
-          <input
-            type="text"
-            id="name"
-            name="name"
-            placeholder="이름을 입력해주세요"
-          />
-        </div>
-
-        <div class="est-field" data-field="phone">
-          <label class="lbl" for="phone"
-            >연락처 <span class="req">*</span></label
-          >
-          <input
-            type="tel"
-            id="phone"
-            name="phone"
-            placeholder="연락 가능한 번호를 입력해주세요"
-            inputmode="numeric"
-          />
-        </div>
-
-        <div class="est-field" data-field="email">
-          <label class="lbl" for="email"
-            >이메일 <span class="req">*</span></label
-          >
-          <input
-            type="email"
-            id="email"
-            name="email"
-            placeholder="수신 가능한 이메일 주소를 입력해주세요"
-            inputmode="email"
-            autocomplete="email"
-          />
-        </div>
-
-        <div class="est-field" data-field="address">
-          <span class="lbl">상세주소 <span class="req">*</span></span>
-          <div class="addr-row">
-            <input
-              type="text"
-              id="postcode"
-              name="postcode"
-              placeholder="우편번호"
-              readonly
-            />
-            <button type="button" class="btn-addr" id="btnAddr">
-              주소 검색
-            </button>
+      <!-- 신청서 -->
+      <section class="est-apply" id="apply">
+        <div class="est-apply-in">
+          <div class="est-apply-head">
+            <p class="est-eyebrow">Consultation</p>
+            <h2>무료 견적상담 신청</h2>
+            <p class="est-lead">남겨 주신 내용을 확인한 뒤 담당 매니저가 연락드립니다.</p>
+            <div class="est-steps">
+              <div><b>01</b>상담 신청</div>
+              <div><b>02</b>방문 상담</div>
+              <div><b>03</b>실측·디자인<br />미팅</div>
+              <div><b>04</b>공사 시작</div>
+            </div>
           </div>
-          <input
-            type="text"
-            id="address"
-            name="address"
-            placeholder="주소"
-            readonly
-          />
-          <input
-            type="text"
-            id="addressDetail"
-            name="address_detail"
-            placeholder="상세주소를 입력해주세요"
-          />
+          <form class="est-form" id="estForm" novalidate onsubmit="return false;">
+            <div class="est-pair">
+              <div class="est-field" data-field="name">
+                <label class="lbl" for="name">이름<span class="req">*</span></label>
+                <input type="text" id="name" name="name" autocomplete="name" placeholder="성함을 입력해 주세요" />
+              </div>
+              <div class="est-field" data-field="phone">
+                <label class="lbl" for="phone">연락처<span class="req">*</span></label>
+                <input type="tel" id="phone" name="phone" inputmode="numeric" autocomplete="tel" placeholder="010-0000-0000" />
+              </div>
+            </div>
+            <div class="est-field" data-field="email">
+              <label class="lbl" for="email">이메일<span class="req">*</span></label>
+              <input type="email" id="email" name="email" inputmode="email" autocomplete="email" placeholder="수신 가능한 이메일 주소를 입력해 주세요" />
+            </div>
+            <div class="est-field" data-field="address">
+              <span class="lbl">상세주소<span class="req">*</span></span>
+              <div class="addr-row">
+                <input type="text" id="postcode" name="postcode" placeholder="우편번호" readonly />
+                <button type="button" class="btn-addr" id="btnAddr">주소 검색</button>
+              </div>
+              <input type="text" id="address" name="address" placeholder="주소" readonly />
+              <input type="text" id="addressDetail" name="address_detail" placeholder="상세주소를 입력해 주세요" />
+            </div>
+            <div class="est-field" data-field="space_size">
+              <span class="lbl">평형<span class="req">*</span></span>
+              <div class="est-opts four" data-group="space_size" role="group" aria-label="평형">
+                <button type="button" class="est-opt" data-v="30평대 이하" aria-pressed="false">30평대 이하</button>
+                <button type="button" class="est-opt" data-v="40평대" aria-pressed="false">40평대</button>
+                <button type="button" class="est-opt" data-v="50평대" aria-pressed="false">50평대</button>
+                <button type="button" class="est-opt" data-v="60평 이상" aria-pressed="false">60평 이상</button>
+              </div>
+            </div>
+            <div class="est-field" data-field="budget">
+              <span class="lbl">가용 예산<span class="req">*</span></span>
+              <div class="est-opts budget" data-group="budget" role="group" aria-label="가용 예산">
+                <button type="button" class="est-opt" data-v="7천만원 미만" aria-pressed="false">7천만원 미만</button>
+                <button type="button" class="est-opt" data-v="7천만원~1억" aria-pressed="false">7천만원~1억</button>
+                <button type="button" class="est-opt" data-v="1억~1억5천" aria-pressed="false">1억~1억5천</button>
+                <button type="button" class="est-opt" data-v="1억5천~2억" aria-pressed="false">1억5천~2억</button>
+                <button type="button" class="est-opt" data-v="2억 이상" aria-pressed="false">2억 이상</button>
+                <button type="button" class="est-opt" data-v="상담 후 결정" aria-pressed="false">상담 후 결정</button>
+              </div>
+            </div>
+            <div class="est-field" data-field="schedule">
+              <span class="lbl">희망 공사 시기<span class="req">*</span></span>
+              <div class="est-opts month" data-group="schedule" id="scheduleOpts" role="group" aria-label="희망 공사 시기">
+                <button type="button" class="est-opt wide" data-v="협의 가능" aria-pressed="false">아직 정하지 않았어요 (협의 가능)</button>
+              </div>
+            </div>
+            <div class="est-field" data-field="branch">
+              <span class="lbl">방문 상담 지점<span class="req">*</span></span>
+              <div class="est-opts three" data-group="branch" role="group" aria-label="방문 상담 지점">
+                <button type="button" class="est-opt" data-v="강남점" aria-pressed="false">강남점</button>
+                <button type="button" class="est-opt" data-v="판교점" aria-pressed="false">판교점</button>
+                <button type="button" class="est-opt" data-v="지점 무관" aria-pressed="false">지점 무관</button>
+              </div>
+            </div>
+            <div class="est-field" data-field="detail">
+              <label class="lbl" for="detail">남기실 말씀<span class="opt-tag">선택</span></label>
+              <textarea id="detail" name="detail" placeholder="원하시는 분위기나 공사 범위를 적어 주세요"></textarea>
+            </div>
+            <!-- Honeypot (봇 트랩) — 필드명은 브라우저 자동완성이 매칭하지 않는
+                 중립 토큰(_hp_field). 'website/url/email/organization/address' 등
+                 자동완성 자석 이름 금지(자동완성이 채우면 정상고객 오탐 발생). -->
+            <div class="hp-field" aria-hidden="true">
+              <label
+                >이 칸은 비워두세요
+                <input type="text" name="_hp_field" tabindex="-1" autocomplete="off" aria-hidden="true"
+              /></label>
+            </div>
+            <!-- 개인정보 동의: 체크박스 + 약관 링크 -->
+            <div class="est-privacy" data-field="privacy">
+              <label>
+                <input type="checkbox" id="privacy" name="privacy" />
+                <span>개인정보 수집·이용 동의<span class="req">*</span></span>
+              </label>
+              <a href="privacy.html" target="_blank" rel="noopener">보기</a>
+            </div>
+            <p class="est-notice">
+              신청하시면 광고 성과 측정을 위해 일부 정보가 암호화되어 Meta에 전달됩니다.
+              <button type="button" id="btnMetaInfo">자세히 보기</button>
+            </p>
+            <div class="est-submit-area">
+              <p class="est-err-msg" id="estErrMsg" role="alert"></p>
+              <button type="button" class="btn-est-submit" id="btnEstSubmit">무료 상담 신청하기</button>
+              <p class="est-call">전화 상담을 원하시면<a href="tel:07077170030">070-7717-0030</a></p>
+            </div>
+          </form>
+          <!-- Complete -->
+          <div class="est-complete" id="estComplete">
+            <div class="check">✓</div>
+            <h2>문의가 접수되었습니다</h2>
+            <p>담당 매니저가 확인 후<br />빠른 시간 내에 연락드리겠습니다.</p>
+          </div>
         </div>
-
-        <div class="est-field" data-field="space_size">
-          <span class="lbl">평형대 <span class="req">*</span></span>
-          <button
-            type="button"
-            class="select-btn"
-            data-select="space_size"
-            data-title="평형대 선택"
-          >
-            평형대를 선택해주세요
-          </button>
-        </div>
-
-        <div class="est-field" data-field="budget">
-          <label class="lbl" for="budget"
-            >가용 예산 <span class="req">*</span></label
-          >
-          <input
-            type="text"
-            id="budget"
-            name="budget"
-            placeholder="프로젝트 방향 설정을 위한 대략적인 예산을 기입해주세요"
-          />
-        </div>
-
-        <div class="est-field" data-field="schedule">
-          <label class="lbl" for="schedule"
-            >희망 일정 <span class="req">*</span></label
-          >
-          <input
-            type="text"
-            id="schedule"
-            name="schedule"
-            placeholder="예) 2026년 8월 / 협의 가능"
-          />
-        </div>
-
-        <div class="est-field" data-field="branch">
-          <span class="lbl">방문 상담 지점 <span class="req">*</span></span>
-          <button
-            type="button"
-            class="select-btn"
-            data-select="branch"
-            data-title="방문 상담 지점 선택"
-          >
-            지점을 선택해주세요
-          </button>
-        </div>
-
-        <div class="est-field" data-field="detail">
-          <label class="lbl" for="detail">상세 내용</label>
-          <textarea
-            id="detail"
-            name="detail"
-            placeholder="원하는 스타일, 공사 범위 등 구체적인 내용을 기입해주세요&#10;Ex) 전체공사, 우드&화이트 컨셉 ..."
-          ></textarea>
-        </div>
-
-        <!-- Honeypot (봇 트랩) — 필드명은 브라우저 자동완성이 매칭하지 않는
-             중립 토큰(_hp_field). 'website/url/email/organization/address' 등
-             자동완성 자석 이름 금지(자동완성이 채우면 정상고객 오탐 발생). -->
-        <div class="hp-field" aria-hidden="true">
-          <label
-            >이 칸은 비워두세요
-            <input
-              type="text"
-              name="_hp_field"
-              tabindex="-1"
-              autocomplete="off"
-              aria-hidden="true"
-          /></label>
-        </div>
-
-        <!-- 개인정보 동의: 체크박스 + 약관 링크 -->
-        <div class="est-privacy" data-field="privacy">
-          <label>
-            <input type="checkbox" id="privacy" name="privacy" />
-            <span>
-              <span class="req">[필수]</span>
-              <a href="privacy.html" target="_blank" rel="noopener"
-                >개인정보 수집·이용</a
-              >에 동의합니다.
-            </span>
-          </label>
-        </div>
-
-        <div class="est-submit-area">
-          <button type="button" class="btn-est-submit" id="btnEstSubmit">
-            견적문의 접수
-          </button>
-          <p class="est-err-msg" id="estErrMsg"></p>
-        </div>
-      </form>
-
-      <!-- Complete -->
-      <div class="est-complete" id="estComplete">
-        <div class="check">✓</div>
-        <h2>문의가 접수되었습니다</h2>
-        <p>담당 매니저가 확인 후<br />빠른 시간 내에 연락드리겠습니다.</p>
-      </div>
-    </div>
-
-    <!-- Bottom sheet (모바일 평형대/지점 선택) -->
-    <div class="sheet-backdrop" id="sheetBackdrop"></div>
-    <div class="sheet" id="sheet">
-      <div class="grip"></div>
-      <div class="sheet-title" id="sheetTitle"></div>
-      <div id="sheetOpts"></div>
-    </div>
+      </section>
+    </main>
+    <dialog class="est-dialog" id="estMetaInfo" aria-labelledby="estMetaInfoTitle">
+      <h4 id="estMetaInfoTitle">광고 성과 측정을 위한 정보 전달 안내</h4>
+      <dl>
+        <dt>받는 곳</dt>
+        <dd>Meta Platforms, Inc. (미국)</dd>
+        <dt>전달 항목</dt>
+        <dd>
+          이름·연락처·이메일(원래 값을 알 수 없도록 암호화), 접수 번호(암호화), 접속 IP·브라우저 정보,
+          Meta 쿠키 식별자, 가용 예산(1억원 이상인 경우 금액과 구간)
+        </dd>
+        <dt>목적</dt>
+        <dd>광고 성과 측정과 광고 노출 최적화</dd>
+        <dt>전달 시점</dt>
+        <dd>상담을 신청할 때 암호화된 통신으로 전달합니다.</dd>
+        <dt>보유 기간</dt>
+        <dd>Meta의 데이터 처리 정책에 따릅니다.</dd>
+      </dl>
+      <form method="dialog"><button type="submit">확인</button></form>
+    </dialog>
 
     <!-- FOOTER -->
     <footer class="footer">
@@ -509,6 +511,6 @@
     <script src="../js/config.js?v=20261015-herohd"></script>
     <script src="../js/tracker.js?v=20260821-inflowapp" defer></script>
     <script defer src="../js/common.js?v=20261015-apicache"></script>
-    <script defer src="../js/estimates.js?v=20260828-email"></script>
+    <script defer src="../js/estimates.js?v=20261201-hero"></script>
   </body>
 </html>
