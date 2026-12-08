@@ -14,6 +14,7 @@ import {
   buildExportCsv,
   buildExportMaterial,
   estimateListStats,
+  estimateSlimRows,
   exportFromMaterial,
   findEstimateByPhone,
   historyFromIndex,
@@ -50,6 +51,14 @@ test("[가드] 색인은 작성중을 빼고 접수 시각 내림차순(같으�
   assert.equal(index.truncated, false);
   // 예산 계산에 쓴 Detail 원문은 색인에 남기지 않는다
   assert.ok(index.entries.every((e) => !("Detail" in e) && !("EstimateAmount" in e)));
+});
+
+test("[가드] 유입통계용 slim 행은 첫 유입과 Meta 잠재고객 폼 표지만 더 싣는다", () => {
+  const slim = estimateSlimRows(index); // 순서 1243678
+  assert.equal(slim[0].MetaForm, 1); // Referral 'Meta 광고' = 잠재고객 폼
+  assert.equal(slim[1].FirstSource, "naver");
+  assert.ok(!("MetaForm" in slim[3])); // Source meta 지만 홈페이지 폼
+  assert.ok(slim.every((r) => !("Name" in r) && !("Phone" in r) && !("Referral" in r)));
 });
 
 test("[가드] 필터: 상태·유입 탭·KST 하루 경계·검색(연락처 숫자 포함)", () => {

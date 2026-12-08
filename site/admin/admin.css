@@ -5769,6 +5769,31 @@ a.ops-campaign:hover {
   line-height: 1.45;
   font-variant-numeric: tabular-nums;
 }
+.ops-guide-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.ops-guide-list > div {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid #e7ebf0;
+  border-radius: 8px;
+  background: #fafbfc;
+}
+.ops-guide-list dt {
+  color: var(--c-text);
+  font-size: 12px;
+  font-weight: 800;
+}
+.ops-guide-list dd {
+  margin: 4px 0 0;
+  color: var(--c-text-sub);
+  font-size: 11.5px;
+  line-height: 1.55;
+  word-break: keep-all;
+}
 .ops-conversion-list {
   display: grid;
   gap: 9px;

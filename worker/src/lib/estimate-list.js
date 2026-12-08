@@ -77,8 +77,17 @@ const EXPORT_FIELDS = [
   "MetaLeadId",
   "MetaFieldData",
 ];
-// 유입통계(analytics.js)가 접수 행에서 읽는 항목
-const SLIM_FIELDS = ["SubmittedAt", "Status", "Source", "Campaign", "Branch"];
+// 유입통계(analytics.js)가 접수 행에서 읽는 항목. FirstSource 는 접수관리 채널 집계와 같은 첫 유입 기준용이다.
+const SLIM_FIELDS = [
+  "SubmittedAt",
+  "Status",
+  "Source",
+  "Campaign",
+  "Branch",
+  "FirstSource",
+];
+// meta-lead.js 가 Meta 잠재고객 폼 접수에 고정으로 심는 Referral 값. 홈페이지 폼 접수에는 이 값이 없다.
+const META_FORM_REFERRAL = "Meta 광고";
 
 // ── 채널 표: site/admin/estimates.js 의 같은 이름 표와 같다 ──
 const SOURCE_LABEL_MAP = {
@@ -384,7 +393,7 @@ export function estimateListStats(index, params) {
   };
 }
 
-/** 유입통계용 가벼운 행: 그 화면이 읽는 다섯 항목만(빈 값은 뺀다) */
+/** 유입통계용 가벼운 행: 그 화면이 읽는 항목과 Meta 잠재고객 폼 표지만(빈 값은 뺀다) */
 export function estimateSlimRows(index) {
   return index.entries.map((e) => {
     const row = {};
@@ -392,6 +401,8 @@ export function estimateSlimRows(index) {
       const v = e[f];
       if (v !== null && v !== undefined && v !== "") row[f] = v;
     }
+    // 잠재고객 폼은 홈페이지를 거치지 않아 방문자 대비 전환율에서 빠져야 한다
+    if (e.Referral === META_FORM_REFERRAL) row.MetaForm = 1;
     return row;
   });
 }

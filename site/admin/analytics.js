@@ -38,6 +38,7 @@ const SOURCE_LABELS = {
   facebook: "FB",
   threads: "Threads",
   meta_ad: "[AD]Meta",
+  meta_form: "Meta 잠재고객 폼",
   meta: "Meta",
   google: "Google",
   naver: "Naver",
@@ -76,6 +77,7 @@ const SOURCE_COLORS = {
   facebook: "#8AB4F8",
   threads: "#101010",
   meta_ad: "#0668E1",
+  meta_form: "#4C7FD1",
   meta: "#7FB2F0",
   google: "#FF9800",
   naver: "#03C75A",
@@ -1985,8 +1987,10 @@ function getTrafficTotals() {
     { visitors: 0, pageviews: 0 },
   );
   return {
+    // 방문자는 유입 경로 카드·「터치」 카드와 같은 자체 측정 숫자를 쓴다. GA4 「체류」는 세는 기준이
+    // 달라서 퍼널에 쓰면 유입 경로 합계와 어긋나 보인다.
     visitors:
-      Number(currentTrafficSummary?.visitors || 0) || trendTotals.visitors,
+      Number(currentTrafficSummary?.touches || 0) || trendTotals.visitors,
     pageviews:
       Number(currentTrafficSummary?.pageviews || 0) || trendTotals.pageviews,
   };
@@ -2010,7 +2014,9 @@ function renderOpsConversionFunnel() {
   const summary = document.getElementById("opsConversionSummary");
   const traffic = getTrafficTotals();
   const estimate = getEstimatePageTraffic();
-  const submissions = currentSubmissionRows.length;
+  // 홈페이지를 거치지 않은 접수(Meta 잠재고객 폼·수기 등록)는 방문 → 접수 흐름에 없어서 따로 센다
+  const offsite = currentSubmissionRows.filter(isOffsiteSubmission).length;
+  const submissions = currentSubmissionRows.length - offsite;
   const waitingTraffic =
     !currentTrafficSummary &&
     !currentTrafficTrendRows.length &&
@@ -2048,7 +2054,7 @@ function renderOpsConversionFunnel() {
       label: "방문자",
       value: traffic.visitors,
       unit: "명",
-      sub: `페이지뷰 ${fmtInt(traffic.pageviews)}`,
+      sub: "유입 경로 카드 합계와 같은 숫자",
     },
     {
       label: "견적·랜딩 페이지",
@@ -2057,7 +2063,7 @@ function renderOpsConversionFunnel() {
       sub: estimateSub,
     },
     {
-      label: "접수",
+      label: "홈페이지 접수",
       value: submissions,
       unit: "건",
       sub: submissionSub,
@@ -2087,13 +2093,31 @@ function renderOpsConversionFunnel() {
     summary.textContent = `방문 대비 접수 ${fmtConversionRate(
       submissions,
       traffic.visitors,
-    )} · 견적조회 대비 접수 ${fmtConversionRate(submissions, estimate.views)}`;
+    )} · 견적조회 대비 접수 ${fmtConversionRate(submissions, estimate.views)}${
+      offsite ? ` · 홈페이지를 거치지 않은 접수 ${fmtInt(offsite)}건 제외` : ""
+    }`;
   }
+}
+
+// 접수채널·소스별 전환율·전환 퍼널이 함께 쓰는 접수 출처. 접수관리 채널 집계처럼 처음 들어온
+// 경로(FirstSource)가 먼저다. Source='meta' 에는 Meta 잠재고객 폼(MetaForm, 홈페이지를 거치지 않음)과
+// Meta 광고로 랜딩에 들어와 낸 홈페이지 폼이 섞여 있어 둘로 가른다.
+function submissionChannelKey(row) {
+  if (row.MetaForm) return "meta_form";
+  const key = normalizeSubmissionSource(row.FirstSource || row.Source);
+  return key === "meta" ? "meta_ad" : key;
+}
+
+// 홈페이지 방문 없이 들어온 접수: Meta 잠재고객 폼과 관리자 수기 등록
+function isOffsiteSubmission(row) {
+  return (
+    Boolean(row.MetaForm) || String(row.Source || "").toLowerCase() === "manual"
+  );
 }
 
 function buildCurrentSubmissionSourceCounts() {
   return currentSubmissionRows.reduce((counts, row) => {
-    const key = row.sourceKey || normalizeSubmissionSource(row.Source);
+    const key = submissionChannelKey(row);
     counts[key] = (counts[key] || 0) + 1;
     return counts;
   }, {});
@@ -2103,6 +2127,12 @@ function renderSourceConversion() {
   const wrap = document.getElementById("sourceConversion");
   if (!wrap) return;
   const submissionCounts = buildCurrentSubmissionSourceCounts();
+  // 접수의 '홈페이지'는 출처 표시 없이 들어온 접수라 방문 쪽 Direct 와 짝이다
+  if (submissionCounts.homepage) {
+    submissionCounts.direct =
+      (submissionCounts.direct || 0) + submissionCounts.homepage;
+    delete submissionCounts.homepage;
+  }
   const trafficMap = new Map();
 
   currentTrafficSourceRows.forEach((row) => {
@@ -2123,10 +2153,10 @@ function renderSourceConversion() {
     ...trafficMap.keys(),
     ...Object.keys(submissionCounts),
   ]);
-  // Meta 계열은 전환율에서 뺀다 — 접수는 Source='meta' 한 덩어리로 들어오는데
-  // 방문은 게재면별로 갈려(instagram_ad·meta_ad…) 분모와 분자가 안 맞는다.
-  // 내부·테스트 유입도 고객이 아니라 분모에서 제외한다.
-  ["meta", "meta_ad", "internal"].forEach((key) => keys.delete(key));
+  // Meta 잠재고객 폼은 홈페이지 방문 없이 들어오는 접수라 방문자로 나눌 수 없어 뺀다.
+  // Meta 광고로 랜딩에 들어와 낸 홈페이지 폼은 [AD]Meta 방문자와 짝이 맞아 남긴다.
+  // 내부·테스트 유입은 고객이 아니라 분모에서 제외한다.
+  ["meta_form", "internal"].forEach((key) => keys.delete(key));
   if (
     !keys.size &&
     submissionRecords == null &&
@@ -2136,7 +2166,7 @@ function renderSourceConversion() {
     return;
   }
 
-  const items = Array.from(keys)
+  const ranked = Array.from(keys)
     .map((key) => {
       const traffic = trafficMap.get(key) || { visitors: 0, sessions: 0 };
       const denominator = traffic.visitors || traffic.sessions;
@@ -2157,8 +2187,24 @@ function renderSourceConversion() {
         b.submissions - a.submissions ||
         (b.rate || 0) - (a.rate || 0) ||
         b.denominator - a.denominator,
-    )
-    .slice(0, 9);
+    );
+  const items = ranked.slice(0, 9);
+
+  // 표의 방문자를 더해도 유입 경로 합계와 왜 다른지 한 줄로 밝힌다
+  const summary = document.getElementById("sourceConversionSummary");
+  if (summary) {
+    const sum = (list) => list.reduce((n, item) => n + item.visitors, 0);
+    const hidden = ranked.slice(items.length);
+    const internal = trafficMap.get("internal")?.visitors || 0;
+    const forms = Number(submissionCounts.meta_form || 0);
+    const parts = [`방문자 ${fmtInt(sum(ranked))}명 기준`];
+    if (internal) parts.push(`내부·테스트 ${fmtInt(internal)}명 제외`);
+    if (hidden.length)
+      parts.push(`작은 출처 ${hidden.length}곳 ${fmtInt(sum(hidden))}명은 접어 둠`);
+    if (forms)
+      parts.push(`Meta 잠재고객 폼 ${fmtInt(forms)}건은 홈페이지 방문이 없어 제외`);
+    summary.textContent = parts.join(" · ");
+  }
 
   if (!items.length) {
     wrap.innerHTML =
@@ -2169,15 +2215,17 @@ function renderSourceConversion() {
   const maxRate = Math.max(...items.map((item) => item.rate || 0), 0.01);
   wrap.innerHTML = items
     .map((item, index) => {
-      const trafficName = item.visitors ? "방문자" : "세션";
-      const trafficValue = item.denominator ? fmtInt(item.denominator) : "—";
+      // 접수만 있고 짝이 되는 방문 기록이 없는 출처는 숫자 대신 그 사실을 적는다
+      const trafficText = item.denominator
+        ? `${item.visitors ? "방문자" : "세션"} ${fmtInt(item.denominator)}`
+        : "방문 기록 없음";
       const width = item.rate ? clampPercent((item.rate / maxRate) * 100) : 0;
       return `
         <div class="ops-conversion-row">
           <div class="ops-conversion-source">
             <span class="source-kpi-dot" style="background:${sourceColor(item.key, index)}"></span>
             <strong>${adminUtil.escapeHtml(sourceLabel(item.key))}</strong>
-            <em>${trafficName} ${trafficValue} · 접수 ${fmtInt(item.submissions)}</em>
+            <em>${trafficText} · 접수 ${fmtInt(item.submissions)}</em>
           </div>
           <div class="ops-conversion-rate">${fmtConversionRate(
             item.submissions,
@@ -2191,9 +2239,8 @@ function renderSourceConversion() {
     .join("");
 }
 
-// 접수채널 — 실제 접수 건수를 Source 기준으로 집계.
-// 위 「소스별 전환율」은 방문 분모가 필요해 Meta(인스턴트폼)를 제외하지만,
-// 접수의 대부분이 Meta 라 주력 채널이 통계에서 빠져 보인다. 여기서는 Meta 포함 전량.
+// 접수채널: 실제 접수 건수를 처음 들어온 경로 기준(submissionChannelKey)으로 전량 집계한다.
+// 「소스별 전환율」은 방문 분모가 없는 Meta 잠재고객 폼을 빼지만 여기서는 모두 센다.
 function renderSubmissionChannels() {
   const wrap = document.getElementById("submissionChannels");
   const summary = document.getElementById("submissionChannelSummary");
@@ -2481,9 +2528,11 @@ function renderOpsDashboard(
   syncTargetControl(forecastStats, effectiveTarget);
   renderOpsBars(rowsInRange, forecastStats, range);
   renderOpsWeekdays(rowsInRange);
-  renderOpsActions(rowsInRange, sourceCounts, statusCount, branchCounts);
+  // 운영 판단·출처 순위는 바로 옆 접수채널과 같은 기준(처음 들어온 경로, Meta 잠재고객 폼 분리)으로 센다
+  const channelCounts = buildCurrentSubmissionSourceCounts();
+  renderOpsActions(rowsInRange, channelCounts, statusCount, branchCounts);
   renderOpsCampaigns(campaigns, total);
-  renderOpsMiniRanks(sourceCounts, branchCounts);
+  renderOpsMiniRanks(channelCounts, branchCounts);
 }
 
 function renderSubmissionStats(range) {
@@ -3159,7 +3208,8 @@ document.querySelectorAll(".seg-btn[data-range]").forEach((btn) => {
 async function loadSubmissionRecords() {
   try {
     await adminUtil.ensureAuth();
-    // 접수 통계는 접수 행의 다섯 항목(SubmittedAt·Status·Source·Campaign·Branch)만 읽는다.
+    // 접수 통계는 접수 행의 몇 항목(SubmittedAt·Status·Source·Campaign·Branch·FirstSource)과
+    // Meta 잠재고객 폼 표지(MetaForm)만 읽는다.
     // 전체 목록 대신 그 항목만 담은 가벼운 응답을 받는다(워커 lib/estimate-list.js estimateSlimRows).
     // '전체' 기간·이전 기간 비교·월 예측이 모든 접수를 쓰므로 기간으로 줄이지 않는다.
     const d = await adminUtil.apiCached("/api/estimates?view=slim", { ttl: 60_000 });
@@ -3456,18 +3506,38 @@ function renderExitGuard(data) {
     egRow("그냥 나감", `${fmtInt((f.dismissed || 0) + (f.escaped || 0))}건`),
   ].join("");
 
-  const rows = (data.channels || []).filter((c) => c.shown > 0);
+  // 워커는 utm_source·리퍼러 원문(naver-gfa, 메타-트래픽-캠페인, www.google.com …)을 준다.
+  // 그대로 라벨을 찾으면 대부분 「기타」로 갈라지므로 출처별로 묶어서 보여 준다.
+  const merged = {};
+  for (const c of data.channels || []) {
+    if (!(c.shown > 0)) continue;
+    const key = exitGuardChannelKey(c.channel);
+    merged[key] ??= { key, shown: 0, held: 0 };
+    merged[key].shown += c.shown;
+    merged[key].held += c.held || 0;
+  }
+  const rows = Object.values(merged).sort((a, b) => b.shown - a.shown);
   document.getElementById("egChannels").innerHTML = rows.length
     ? rows
         .map(
           (c) => `<tr>
-            <td>${adminUtil.escapeHtml(sourceLabel(sourceKey(c.channel)))}</td>
+            <td>${adminUtil.escapeHtml(sourceLabel(c.key))}</td>
             <td style="text-align:right">${fmtInt(c.shown)}</td>
             <td style="text-align:right">${fmtInt(c.held)}</td>
           </tr>`,
         )
         .join("")
     : `<tr><td colspan="3" class="empty-state">데이터 없음</td></tr>`;
+}
+
+function exitGuardChannelKey(value) {
+  // 저장된 한글이 자모 분리형(NFD)이라 그대로 비교하면 「메타」가 안 걸린다
+  const key = String(value || "").normalize("NFC").toLowerCase();
+  // 팝업 기록의 utm 이 붙은 Meta 유입은 광고 링크(메타 슬러그, meta·fb/paid)뿐이다
+  if (key.includes("메타") || key === "meta" || key === "fb") return "meta_ad";
+  const slug = key.replace(/-/g, "_"); // naver-gfa, instagram-official 같은 링크 꼬리표
+  if (SOURCE_LABELS[slug]) return slug;
+  return normalizeTrafficSource(key);
 }
 
 function egKpi(label, value, sub) {
