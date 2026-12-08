@@ -7,6 +7,7 @@ import { kstRangeToUtc } from "../lib/analytics-rollups.js";
 import { edgeCacheGet, edgeCachePut } from "../lib/edge-cache.js";
 import { persistCrmGa4Snapshot } from "../lib/crm-traffic-summary.js";
 import { getViralSummary, getViralVisits } from "./analytics-viral.js";
+import { getFunnelMap } from "./analytics-funnel.js";
 
 const SOURCE = "google";
 const SELF_SOURCE = "self";
@@ -44,7 +45,7 @@ const VISITOR_DETAIL_MONTH_LIMIT = 36;
 const VISITOR_DETAIL_DAY_LIMIT = 370;
 const VISITOR_DETAIL_EVENT_LIMIT = 80;
 const KST_OFFSET_MS = 9 * 60 * 60 * 1000;
-const SOURCE_CHANNELS = {
+export const SOURCE_CHANNELS = {
   instagram_ad: "[AD]IG",
   instagram_official: "IG오피셜",
   instagram_mkt: "IG마케팅",
@@ -129,6 +130,14 @@ export async function handleAnalytics(
       return jsonError(401, "Unauthorized");
     }
     return handleTarget(request, services);
+  }
+
+  // 유입 퍼널 메뉴: 광고·채널별 노출 → 홈페이지 도착 → 접수 (analytics-funnel.js)
+  if (path === "/funnel-map" && request.method === "GET") {
+    if (!(await verifyAdmin(request, env))) {
+      return jsonError(401, "Unauthorized");
+    }
+    return getFunnelMap(request, env, ctx);
   }
 
   if (path === "/funnel" && request.method === "GET") {
@@ -1521,7 +1530,7 @@ function kstToday() {
   return new Date(Date.UTC(y, m, d));
 }
 
-function resolveRange(url) {
+export function resolveRange(url) {
   const key = url.searchParams.get("range") || "30";
   const today = kstToday();
   let start = new Date(today);

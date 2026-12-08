@@ -364,6 +364,13 @@ const MENU = [
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 3v18h18"/><path d="M7 14l4-4 4 4 5-6"/></svg>',
   },
   {
+    nav: "funnel",
+    href: "funnel",
+    label: "유입 퍼널",
+    shortLabel: "퍼널",
+    icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 4h18l-7 8v6l-4 2v-8z"/></svg>',
+  },
+  {
     nav: "heatmap",
     href: "heatmap",
     label: "히트맵",
@@ -441,7 +448,7 @@ const MENU = [
     icon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 12h4l2-5 4 11 2-6h6"/></svg>',
   },
 ];
-const ADMIN_MENU_ORDER = ["home", "hero", "portfolio", "analytics", "meta-ads", "naver-ads", "content-status", "kpi", "estimates", "calendar", "meeting-settings"];
+const ADMIN_MENU_ORDER = ["home", "hero", "portfolio", "analytics", "funnel", "meta-ads", "naver-ads", "content-status", "kpi", "estimates", "calendar", "meeting-settings"];
 MENU.sort((a, b) => {
   const ai = ADMIN_MENU_ORDER.indexOf(a.nav);
   const bi = ADMIN_MENU_ORDER.indexOf(b.nav);

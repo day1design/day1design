@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>유입 퍼널 · DAYONE ADMIN</title>
+    <meta name="robots" content="noindex,nofollow" />
+    <link
+      rel="icon"
+      type="image/x-icon"
+      href="https://pub-7a0a5e1669f345bb8ae95ab3c7865149.r2.dev/images/favicon/favicon.ico"
+    />
+    <link
+      rel="icon"
+      type="image/png"
+      sizes="32x32"
+      href="https://pub-7a0a5e1669f345bb8ae95ab3c7865149.r2.dev/images/favicon/favicon-32.png"
+    />
+    <link rel="preconnect" href="https://day1design.co.kr" crossorigin />
+    <link rel="stylesheet" href="https://day1design.co.kr/css/fonts.css" />
+    <link rel="stylesheet" href="https://day1design.co.kr/css/reset.css" />
+    <link rel="stylesheet" href="admin.css?v=20261208-reading-guide" />
+    <link rel="stylesheet" href="funnel.css?v=20261208-funnel" />
+    <script>
+      window.ADMIN_PAGE = { title: "유입 퍼널", nav: "funnel" };
+    </script>
+  </head>
+  <body class="admin-body">
+    <aside
+      class="admin-sidebar"
+      id="adminSidebar"
+      aria-label="관리자 메뉴"
+    ></aside>
+    <div class="admin-backdrop" id="adminBackdrop" aria-hidden="true"></div>
+    <div class="admin-layout">
+      <header class="admin-topbar" id="adminTopbar"></header>
+      <main class="admin-content" id="adminContent">
+        <div class="analytics-toolbar">
+          <div class="seg" role="tablist" aria-label="기간" id="fnRange">
+            <button type="button" class="seg-btn" data-range="today">
+              당일
+            </button>
+            <button type="button" class="seg-btn active" data-range="7">
+              7일
+            </button>
+            <button type="button" class="seg-btn" data-range="30">30일</button>
+            <button type="button" class="seg-btn" data-range="prev-month">
+              전월
+            </button>
+            <button type="button" class="seg-btn" data-range="cur-month">
+              당월
+            </button>
+          </div>
+          <div class="analytics-compare" id="fnRangeLabel"></div>
+        </div>
+
+        <p class="fn-lead">
+          광고와 채널마다 고객이 어떤 길로 홈페이지에 들어와 접수까지 오는지 한
+          줄씩 보여 줍니다. 새 Meta 광고가 켜지면 광고 링크를 보고 자동으로 줄이
+          생깁니다.
+        </p>
+
+        <div class="fn-sum" id="fnSum"></div>
+
+        <section class="fn-panel">
+          <h2>유입 경로 설계도</h2>
+          <p class="fn-desc">
+            왼쪽에서 오른쪽으로 읽습니다. ④칸의 이름표는 유입통계와 접수 화면에
+            나오는 이름입니다.
+          </p>
+          <div class="fn-scroll">
+            <div class="fn-head">
+              <div>① 광고·채널</div>
+              <div>② Meta 집계<small>Meta 광고 통계</small></div>
+              <div>③ 거치는 곳</div>
+              <div>
+                ④ 홈페이지 도착<small>유입통계 이름표 · 방문자 수</small>
+              </div>
+              <div>⑤ 접수<small>처음 들어온 경로 기준</small></div>
+            </div>
+            <div id="fnFlow"><p class="fn-empty">불러오는 중입니다.</p></div>
+          </div>
+          <div class="fn-legend">
+            <span><i class="fn-dot meta"></i>Meta 광고</span>
+            <span><i class="fn-dot ig"></i>인스타·페이스북</span>
+            <span><i class="fn-dot naver"></i>네이버</span>
+            <span><i class="fn-dot viral"></i>바이럴</span>
+            <span><i class="fn-dot etc"></i>검색·직접·그 밖</span>
+            <span>점선 칸 = 그 단계를 거치지 않음</span>
+            <span>노란 칸 = 광고와 오가닉이 섞이는 곳</span>
+          </div>
+          <p class="fn-note" id="fnNote"></p>
+        </section>
+
+        <section class="fn-panel">
+          <h2>자주 묻는 것</h2>
+          <dl class="fn-qa">
+            <div>
+              <dt>유입통계의 전체 방문자와 숫자가 다른데요?</dt>
+              <dd>
+                유입통계 맨 위의 「체류」 숫자는 구글 애널리틱스 기준이라 10초
+                넘게 머물렀거나 2페이지 이상 본 사람만 셉니다. 이 화면의
+                방문자는 홈페이지에 들어온 사람 전체이고, 유입통계 「유입 경로」
+                합계와 같은 숫자입니다.
+              </dd>
+            </div>
+            <div>
+              <dt>방문자와 세션은 뭐가 다른가요?</dt>
+              <dd>
+                방문자는 사람 수, 세션은 들어온 횟수입니다. 같은 사람이 오전과
+                저녁에 들어오면 방문자 1명, 세션 2회입니다. 이 화면은 방문자
+                기준입니다.
+              </dd>
+            </div>
+            <div>
+              <dt>[AD]Meta는 어떤 광고인가요?</dt>
+              <dd>
+                홈페이지로 바로 보내는 Meta 광고입니다. 홈페이지행 트래픽 광고와
+                랜딩 광고가 여기에 들어가고, 이 화면에서는 캠페인마다 나눠 보여
+                줍니다.
+              </dd>
+            </div>
+            <div>
+              <dt>인스타 프로필로 보내는 트래픽 광고는요?</dt>
+              <dd>
+                프로필 → 리틀리를 거쳐 들어와 IG마케팅으로 잡힙니다. Meta
+                통계에서는 프로필 이동까지만 나오고, 리틀리 클릭은 인스타
+                통계에서도 광고와 오가닉으로 나뉘지 않습니다.
+              </dd>
+            </div>
+            <div>
+              <dt>리틀리 유입은 따로 보이나요?</dt>
+              <dd>
+                네. 공식 계정 리틀리는 IG오피셜, 마케팅 계정 리틀리는
+                IG마케팅으로 따로 셉니다. 리틀리 버튼에 전용 링크를 쓸 때만
+                구분됩니다.
+              </dd>
+            </div>
+            <div>
+              <dt>잠재고객 폼 접수는 왜 방문자에 없나요?</dt>
+              <dd>
+                페북·인스타 앱 안에서 신청이 끝나 홈페이지를 거치지 않기
+                때문입니다. 접수 건수에만 잡히고, 어느 캠페인의 신청서인지는 그
+                캠페인 줄에 나옵니다.
+              </dd>
+            </div>
+            <div>
+              <dt>강남·판교 플레이스는 따로 보이나요?</dt>
+              <dd>
+                지금은 네이버 플레이스 전체로만 셉니다. 플레이스에서 홈페이지로
+                넘어올 때 어느 지점인지가 전달되지 않기 때문입니다. 각
+                플레이스의 홈페이지 칸에 지점 전용 짧은 링크를 넣으면 지점별로
+                나뉩니다.
+              </dd>
+            </div>
+          </dl>
+        </section>
+      </main>
+    </div>
+    <script defer src="config.js?v=20260514-heatmap"></script>
+    <script defer src="admin.js?v=20261208-funnel"></script>
+    <script defer src="funnel.js?v=20261208-funnel"></script>
+  </body>
+</html>

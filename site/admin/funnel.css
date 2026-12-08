@@ -1,0 +1,247 @@
+/* 유입 퍼널 (funnel.html) — 기간 버튼·툴바는 admin.css 의 .seg·.analytics-toolbar 를 쓴다 */
+.fn-lead {
+  margin: 0 0 16px;
+  color: var(--c-text-sub);
+  font-size: 13px;
+}
+.fn-sum {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.fn-sum > div {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.fn-sum span {
+  color: var(--c-text-muted);
+  font-size: 12px;
+}
+.fn-sum b {
+  display: block;
+  font-size: 22px;
+  color: var(--c-text);
+  margin: 2px 0;
+}
+.fn-panel {
+  background: var(--c-surface);
+  border: 1px solid var(--c-border);
+  border-radius: 12px;
+  padding: 16px 18px 18px;
+  margin-bottom: 16px;
+}
+.fn-panel h2 {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+.fn-desc {
+  margin: 0 0 12px;
+  color: var(--c-text-sub);
+  font-size: 12px;
+}
+.fn-scroll {
+  overflow-x: auto;
+}
+.fn-head,
+.fn-group {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr 1.25fr 1fr 0.9fr;
+  column-gap: 26px;
+  min-width: 980px;
+}
+.fn-head > div {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--c-text-muted);
+  padding-bottom: 6px;
+  border-bottom: 2px solid var(--c-border);
+}
+.fn-head small {
+  display: block;
+  font-weight: 500;
+}
+.fn-section {
+  min-width: 980px;
+  margin: 16px 0 6px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--c-text-sub);
+}
+.fn-group {
+  row-gap: 6px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--c-border-soft);
+}
+.fn-cell {
+  position: relative;
+  border: 1px solid var(--c-border);
+  border-radius: 9px;
+  padding: 8px 11px;
+  background: #fff;
+  min-height: 54px;
+  font-size: 12px;
+  color: var(--c-text-sub);
+}
+.fn-cell:not(.c5)::after {
+  content: "";
+  position: absolute;
+  right: -22px;
+  top: 50%;
+  width: 18px;
+  height: 2px;
+  background: #c3cad4;
+}
+.fn-cell:not(.c5)::before {
+  content: "";
+  position: absolute;
+  right: -24px;
+  top: calc(50% - 4px);
+  border: 5px solid transparent;
+  border-left: 6px solid #c3cad4;
+}
+.fn-cell .t {
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--c-text);
+}
+.fn-cell .s {
+  color: var(--c-text-muted);
+  font-size: 11px;
+  margin-top: 2px;
+}
+.fn-cell b {
+  color: var(--c-text);
+  font-size: 14px;
+}
+.fn-cell.c1 {
+  border-left-width: 4px;
+}
+.fn-cell.meta {
+  border-left-color: #0668e1;
+}
+.fn-cell.ig {
+  border-left-color: #c13584;
+}
+.fn-cell.naver {
+  border-left-color: #03a94d;
+}
+.fn-cell.viral {
+  border-left-color: #f59e0b;
+}
+.fn-cell.etc {
+  border-left-color: #9aa3af;
+}
+.fn-cell.skip {
+  background: #f6f7f9;
+  border-style: dashed;
+}
+.fn-cell.warn {
+  background: #fffaf0;
+  border-color: #f1dfb0;
+}
+.fn-tag {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 700;
+  border-radius: 4px;
+  padding: 1px 5px;
+  margin-right: 4px;
+  vertical-align: 1px;
+  background: #eef0f3;
+  color: var(--c-text-sub);
+}
+.fn-tag.ad {
+  background: #e8f0fd;
+  color: #0668e1;
+}
+.fn-tag.org {
+  background: #fbe9f3;
+  color: #c13584;
+}
+.fn-lbl {
+  display: inline-block;
+  background: var(--c-sidebar);
+  color: #fff;
+  border-radius: 5px;
+  padding: 1px 7px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.fn-cell.c5 b {
+  font-size: 18px;
+}
+.fn-cell.zero b {
+  color: var(--c-text-muted);
+}
+.fn-empty {
+  min-width: 980px;
+  padding: 24px 0;
+  color: var(--c-text-muted);
+}
+.fn-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 14px;
+  font-size: 11px;
+  color: var(--c-text-muted);
+}
+.fn-dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: -1px;
+}
+.fn-dot.meta {
+  background: #0668e1;
+}
+.fn-dot.ig {
+  background: #c13584;
+}
+.fn-dot.naver {
+  background: #03a94d;
+}
+.fn-dot.viral {
+  background: #f59e0b;
+}
+.fn-dot.etc {
+  background: #9aa3af;
+}
+.fn-note {
+  margin: 10px 0 0;
+  font-size: 11px;
+  color: var(--c-text-muted);
+  line-height: 1.7;
+}
+.fn-qa {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  margin: 12px 0 0;
+}
+.fn-qa > div {
+  background: #f6f7f9;
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.fn-qa dt {
+  font-weight: 800;
+  margin-bottom: 4px;
+}
+.fn-qa dd {
+  margin: 0;
+  color: var(--c-text-sub);
+  line-height: 1.6;
+  font-size: 13px;
+}
+@media (max-width: 900px) {
+  .fn-sum,
+  .fn-qa {
+    grid-template-columns: 1fr 1fr;
+  }
+}

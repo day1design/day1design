@@ -194,7 +194,7 @@ const OVERVIEW_CACHE_TTL_S = 24 * 60 * 60; // 물리 보관 24h (stale 서빙 �
 function overviewCacheKey(range, sort, order, syncTag = "") {
   return `https://meta-overview.internal/v4/${encodeURIComponent(syncTag || "nosync")}/${encodeURIComponent(range.startDate)}/${encodeURIComponent(range.endDate)}/${encodeURIComponent(sort)}/${encodeURIComponent(order)}`;
 }
-async function lastSuccessfulSyncTag(env) {
+export async function lastSuccessfulSyncTag(env) {
   try {
     const row = await env.DB.prepare(
       `SELECT CompletedAt FROM MetaSyncLog
@@ -2647,16 +2647,18 @@ export function normalizeCreativeCopy(creative = {}) {
       variants.push({ type: "asset_feed_spec", provenance: `asset_feed_spec.${source}[${index}]`, [target]: text });
     });
   }
-  if (feedCount > 0) {
-    return { title: "", body: "", callToAction: "", linkUrl: "", variants };
-  }
   const linkData = creative?.object_story_spec?.link_data || {};
   const videoData = creative?.object_story_spec?.video_data || {};
+  const storyLink = String(linkData.link || linkData.call_to_action?.value?.link || videoData.call_to_action?.value?.link || "").trim();
+  if (feedCount > 0) {
+    // 문구는 여러 안(asset_feed_spec)이어도 도착 링크는 영상 버튼(video_data)에만 있는 광고가 있다. 유입 퍼널이 이 링크로 도착지를 가른다.
+    return { title: "", body: "", callToAction: "", linkUrl: storyLink, variants };
+  }
   return {
     title: String(linkData.name || videoData.title || "").trim(),
     body: String(linkData.message || videoData.message || "").trim(),
     callToAction: String(linkData.call_to_action?.type || videoData.call_to_action?.type || "").trim(),
-    linkUrl: String(linkData.link || linkData.call_to_action?.value?.link || videoData.call_to_action?.value?.link || "").trim(),
+    linkUrl: storyLink,
     variants: [],
   };
 }

@@ -28,7 +28,7 @@ function sanitizeText(value, max = 120) {
     .slice(0, max);
 }
 
-function deriveUtm(label) {
+export function deriveUtm(label) {
   const slug = String(label || "")
     .toLowerCase()
     .normalize("NFKD")
