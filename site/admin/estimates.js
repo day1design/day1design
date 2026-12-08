@@ -1961,6 +1961,7 @@ async function openDetail(id, { quiet = false } = {}) {
     </div>
 
     <div class="nd-savebar">
+      <button class="btn btn-danger" id="btnDelete" type="button">테스트 접수 삭제</button>
       <span class="hint" id="saveHint">고치면 여기에 알려 드립니다</span>
       <span class="sp"></span>
       <button class="btn btn-primary" id="btnPatch">상담 정보 저장</button>
@@ -2037,6 +2038,9 @@ async function openDetail(id, { quiet = false } = {}) {
   detail
     .querySelector("#btnPatch")
     .addEventListener("click", () => doPatch(id));
+  detail
+    .querySelector("#btnDelete")
+    .addEventListener("click", () => doDelete(id, r.Name));
   detail
     .querySelector("#btnAddMemo")
     .addEventListener("click", () => addMemo(id));
@@ -2423,14 +2427,14 @@ async function doSaveCustomer(id) {
   }
 }
 
-// 상세 화면에서 삭제 버튼을 뺐다(2026-09-03 요청) — 상담 관리 중에 잘못 눌러
-// 고객 기록이 사라지는 쪽이 더 큰 위험이다. 서버 DELETE 는 그대로 살아 있으니
-// 삭제가 필요하면 이 함수를 부르는 버튼을 다시 달면 된다.
+// 담당자 접수 테스트를 지우는 버튼(2026-12-08 요청). 2026-09-03 에 잘못 눌러 고객
+// 기록이 사라질까 봐 뺐던 버튼이라 이름과 확인 문구로 테스트 전용임을 밝힌다.
+// 지운 행은 D1 에서 빠지므로 대시보드·유입 통계·KPI(삭제 트리거가 재집계를 건다)에서도 빠진다.
 async function doDelete(id, name) {
   const label = name ? `"${name}"` : "이 접수 건";
   if (
     !confirm(
-      `${label}을(를) 영구 삭제합니다.\n메모/이력/첨부파일 정보는 복구할 수 없습니다.\n계속할까요?`,
+      `${label}을(를) 테스트 접수로 보고 영구 삭제합니다.\n삭제하면 통계에서도 빠지고 메모·이력·첨부파일은 복구할 수 없습니다.\n실제 고객 접수라면 취소를 눌러 주세요.`,
     )
   )
     return;

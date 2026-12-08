@@ -594,7 +594,7 @@ export async function handleEstimates(
     if (request.method === "PATCH")
       return patchEstimate(request, env, id, ctx, services);
     if (request.method === "DELETE")
-      return deleteEstimate(env, id, ctx, services);
+      return deleteEstimate(request, env, id, ctx, services);
   }
   // 방문 히스토리: 해당 견적 SessionId 의 모든 page_view 이벤트 시간순
   const visitHistoryMatch = path.match(/^\/([a-zA-Z0-9_-]+)\/visit-history$/);
@@ -826,7 +826,7 @@ async function createManualEstimate(request, env, ctx, services) {
   return jsonOk({ id: record.id, record: { id: record.id, ...record.fields } });
 }
 
-async function deleteEstimate(env, id, ctx, services) {
+async function deleteEstimate(request, env, id, ctx, services) {
   if (!/^rec[a-zA-Z0-9]{14}$/.test(id)) {
     return jsonError(400, "Invalid id");
   }
@@ -879,6 +879,14 @@ async function deleteEstimate(env, id, ctx, services) {
     ],
     ctx,
   );
+  // 영구 삭제라 누가 무엇을 지웠는지 감사 로그에 남긴다(실수로 지운 고객 접수를 되찾는 단서).
+  queueAudit(ctx, env, request, {
+    type: "estimate_delete",
+    severity: "warn",
+    status: 200,
+    message: `${existing?.fields?.Name || "이름 없음"} · ${existing?.fields?.Phone || ""}`,
+    payload: { estimateId: id, ...(existing?.fields || {}) },
+  });
   return jsonOk({ deleted: true, id });
 }
 
