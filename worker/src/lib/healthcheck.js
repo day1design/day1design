@@ -234,7 +234,8 @@ async function checkMetaLead(env) {
     const since = isoSince(7 * DAY);
     const l = await first(
       env,
-      "SELECT COUNT(*) c FROM Estimates WHERE Source='meta' AND SubmittedAt >= ?",
+      // 인스턴트폼 리드만 센다. 랜딩(lp-all) 접수도 Source='meta' 지만 문자는 홈페이지 경로로 나간다.
+      "SELECT COUNT(*) c FROM Estimates WHERE Source='meta' AND MetaLeadId<>'' AND Status<>'오류' AND SubmittedAt >= ?",
       since,
     );
     const s = await first(
