@@ -98,7 +98,8 @@ test("[가드] PATCH 가 상담 예약·계약 필드를 받는다", async () =>
   const start = src.indexOf("async function patchEstimate");
   assert.ok(start > 0, "patchEstimate 를 찾지 못했다");
   const allowed = src.slice(start, start + 1600);
-  for (const field of FIELDS) {
+  // ContractAmount 는 버전 확인이 있는 /contracts 경로로만 저장한다(a3c264d).
+  for (const field of FIELDS.filter((f) => f !== "ContractAmount")) {
     assert.ok(
       allowed.includes(`"${field}"`),
       `${field} 가 PATCH 허용 목록에 없어 요청이 무시된다`,

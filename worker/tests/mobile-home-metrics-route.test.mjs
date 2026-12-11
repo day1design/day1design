@@ -58,8 +58,9 @@ test("GET home returns tenant-matched home metrics and the same-period analytics
     assert.deepEqual(home.home_metrics.periods.today, { start: bounds.date, end: bounds.date, timezone: "Asia/Seoul" });
     assert.ok(home.marketing_flow);
     assert.deepEqual(home.marketing_flow.period, analytics.flowAnalysis.periods);
-    assert.equal(home.marketing_flow.channels.find((source) => source.channel === "meta")?.source_status, "sample");
-    assert.equal(home.marketing_flow.channels.find((source) => source.channel === "naver")?.source_status, "sample");
+    // 판정 기준 정책 승인 전(threshold_policy_missing)에는 접수 없는 채널이 quality 로 나온다.
+    assert.equal(home.marketing_flow.channels.find((source) => source.channel === "meta")?.source_status, "quality");
+    assert.equal(home.marketing_flow.channels.find((source) => source.channel === "naver")?.source_status, "quality");
     assert.equal(sqlite.prepare("SELECT COUNT(*) AS count FROM CrmAnalyticsCache WHERE tenant_id='day1design' AND start_date=? AND end_date=?").get(bounds.date, bounds.date).count, 1);
   } finally { sqlite.close(); }
 });
@@ -115,7 +116,8 @@ test('busy analytics lease keeps KST today counts correct and never substitutes 
     const revision=sqlite.prepare("SELECT version FROM CrmDataRevisions WHERE tenant_id='day1design'").get()?.version||0;
     const start30=new Date(Date.parse(bounds.date+'T00:00:00Z')-29*86400000).toISOString().slice(0,10);
     for(const start of [bounds.date,start30]){
-      const raw=['day1design',start,bounds.date,String(revision)].join('\u0000');
+      // crm-read-cache.js cacheKey 와 같은 형식(CACHE_SCHEMA_VERSION 머리말 포함)
+      const raw=['flow-source-v2','day1design',start,bounds.date,String(revision)].join('\u0000');
       const key=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(raw))),b=>b.toString(16).padStart(2,'0')).join('');
       sqlite.prepare('INSERT INTO CrmAnalyticsCache(cache_key,tenant_id,start_date,end_date,expires_at,lease_until,lease_token,updated_at) VALUES(?,?,?,?,?,?,?,?)').run(key,'day1design',start,bounds.date,0,Date.now()+60000,'held-fixture',new Date().toISOString());
     }
